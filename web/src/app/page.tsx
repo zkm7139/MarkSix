@@ -96,6 +96,10 @@ export default async function HomePage() {
               <strong>综合方案：</strong>
               综合生肖、冷热、波色、分区与转移关系，形成平衡型特别号候选池。
             </p>
+            <p className="scheme-item">
+              <strong>生肖 + 号码综合：</strong>
+              保留各策略独立结果，并将加减频率生肖、生肖号码、热门号码和冷门号码按名次等权融合，单独复盘。
+            </p>
           </div>
         </div>
 

@@ -44,8 +44,18 @@ STRATEGY_LABELS = {
     "momentum_v1": "近期动量",
     "ensemble_v2": "集成投票",
     "pattern_mined_v1": "规律挖掘",
+    "hybrid_rank_v1": "生肖 + 号码综合",
 }
-STRATEGY_IDS = ["xinao_add_sub_zodiac_v1", "balanced_v1", "hot_v1", "cold_rebound_v1", "momentum_v1", "ensemble_v2", "pattern_mined_v1"]
+STRATEGY_IDS = [
+    "xinao_add_sub_zodiac_v1",
+    "balanced_v1",
+    "hot_v1",
+    "cold_rebound_v1",
+    "momentum_v1",
+    "ensemble_v2",
+    "pattern_mined_v1",
+    "hybrid_rank_v1",
+]
 ZODIAC_SEQUENCE = ["鼠", "牛", "虎", "兔", "龙", "蛇", "马", "羊", "猴", "鸡", "狗", "猪"]
 
 
@@ -1221,6 +1231,59 @@ def _ensemble_strategy(
     return picked, special_number, special_score, voted
 
 
+def _hybrid_rank_strategy(
+    draws: List[List[int]],
+    recent_specials: Sequence[int],
+    year: int,
+    mined_config: Optional[Dict[str, float]],
+    target_issue_no: str,
+) -> Tuple[List[Tuple[int, int, float, str]], int, float, Dict[int, float]]:
+    number_strategies = (
+        "balanced_v1",
+        "hot_v1",
+        "cold_rebound_v1",
+        "momentum_v1",
+        "pattern_mined_v1",
+    )
+    combined_scores = {number: 0.0 for number in ALL_NUMBERS}
+    for strategy in number_strategies:
+        _, _, _, scores = generate_strategy(
+            draws,
+            strategy,
+            mined_config=mined_config,
+            target_issue_no=target_issue_no,
+            recent_specials=recent_specials,
+        )
+        ranked = sorted(scores, key=lambda number: (-scores[number], number))
+        denominator = max(1, len(ranked) - 1)
+        for rank, number in enumerate(ranked):
+            combined_scores[number] += (len(ranked) - 1 - rank) / denominator
+
+    zodiac_picks, _, _, _ = _add_sub_zodiac_strategy(draws, recent_specials, year)
+    zodiac_signal = {number: 0.0 for number in ALL_NUMBERS}
+    for index, (representative, _, _, _) in enumerate(zodiac_picks):
+        zodiac = _zodiac_for_number(representative, year)
+        signal = 1.0 if index < 3 else 0.5
+        for number in _numbers_for_zodiac(zodiac, year):
+            zodiac_signal[number] = signal
+    for number in ALL_NUMBERS:
+        combined_scores[number] = (combined_scores[number] + zodiac_signal[number]) / 6.0
+
+    ranked_numbers = sorted(ALL_NUMBERS, key=lambda number: (-combined_scores[number], number))
+    picks = [
+        (
+            number,
+            rank,
+            combined_scores[number],
+            f"生肖与5种号码策略名次融合 score={combined_scores[number]:.4f}",
+        )
+        for rank, number in enumerate(ranked_numbers[:6], start=1)
+    ]
+    main_set = {number for number, _, _, _ in picks}
+    special_number = next(number for number in ranked_numbers if number not in main_set)
+    return picks, special_number, combined_scores[special_number], combined_scores
+
+
 def generate_strategy(
     draws: List[List[int]],
     strategy: str,
@@ -1245,6 +1308,14 @@ def generate_strategy(
     if strategy == "pattern_mined_v1":
         cfg = mined_config or _default_mined_config()
         return _apply_weight_config(draws, cfg, "规律挖掘")
+    if strategy == "hybrid_rank_v1":
+        return _hybrid_rank_strategy(
+            draws,
+            recent_specials,
+            _year_from_issue(target_issue_no),
+            mined_config,
+            target_issue_no,
+        )
     return _apply_weight_config(
         draws,
         {"window": 80.0, "w_freq": 0.40, "w_omit": 0.30, "w_mom": 0.20, "w_pair": 0.05, "w_zone": 0.05},
@@ -1370,15 +1441,18 @@ def run_historical_backtest(
     for i in range(min_history, len(draws)):
         target = draws[i]
         issue_no = str(target["issue_no"])
-        existing = conn.execute(
+        existing_strategies = {
+            str(row["strategy"])
+            for row in conn.execute(
             """
-            SELECT COUNT(*) AS c
+            SELECT strategy
             FROM prediction_runs
             WHERE issue_no = ? AND status = 'REVIEWED'
             """,
             (issue_no,),
-        ).fetchone()
-        if existing and int(existing["c"]) >= len(STRATEGY_IDS):
+            ).fetchall()
+        }
+        if len(existing_strategies) >= len(STRATEGY_IDS):
             continue
 
         history_desc = [json.loads(draws[j]["numbers_json"]) for j in range(i - 1, -1, -1)]
@@ -1387,6 +1461,8 @@ def run_historical_backtest(
         winning_special = int(target["special_number"])
 
         for strategy in STRATEGY_IDS:
+            if strategy in existing_strategies:
+                continue
             mined_cfg = None
             if strategy == "pattern_mined_v1":
                 # Refit mined config every 50 issues to avoid using future information.

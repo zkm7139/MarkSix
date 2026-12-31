@@ -308,6 +308,60 @@ function addSubZodiacResult(draws: Draw[], year: number): StrategyResult {
   };
 }
 
+function hybridRankResult(draws: Draw[], year: number, issueNo: string): StrategyResult {
+  const zodiacResult = addSubZodiacResult(draws, year);
+  const numberStrategies: StrategyId[] = ["zodiac_special_v1", "hot_special_v1", "cold_special_v1"];
+  const combinedScores = new Map(ALL_NUMBERS.map((number) => [number, 0]));
+  const zodiacSignals = new Map(ALL_NUMBERS.map((number) => [number, 0]));
+
+  for (const [index, zodiacText] of (zodiacResult.zodiacRecommendation?.primary ?? []).entries()) {
+    const zodiac = ZODIAC_SEQUENCE.find((candidate) => candidate === zodiacText);
+    if (!zodiac) {
+      continue;
+    }
+    for (const number of getNumbersForZodiac(zodiac, year)) {
+      zodiacSignals.set(number, 1);
+    }
+    if (index >= 3) {
+      break;
+    }
+  }
+  for (const zodiacText of zodiacResult.zodiacRecommendation?.secondary ?? []) {
+    const zodiac = ZODIAC_SEQUENCE.find((candidate) => candidate === zodiacText);
+    if (!zodiac) {
+      continue;
+    }
+    for (const number of getNumbersForZodiac(zodiac, year)) {
+      zodiacSignals.set(number, 0.5);
+    }
+  }
+
+  for (const source of numberStrategies) {
+    const result = generateStrategyResult(source, draws, issueNo);
+    const denominator = Math.max(1, result.picks.length - 1);
+    result.picks.forEach((pick, index) => {
+      const current = combinedScores.get(pick.number) ?? 0;
+      combinedScores.set(pick.number, current + (result.picks.length - 1 - index) / denominator);
+    });
+  }
+
+  for (const number of ALL_NUMBERS) {
+    combinedScores.set(
+      number,
+      ((combinedScores.get(number) ?? 0) + (zodiacSignals.get(number) ?? 0)) / (numberStrategies.length + 1),
+    );
+  }
+
+  return {
+    strategy: "hybrid_rank_v1",
+    strategyVersion: "hybrid_rank_v1",
+    zodiacRecommendation: zodiacResult.zodiacRecommendation,
+    picks: pickTopCandidates(combinedScores, 20, (_number, score) =>
+      `生肖与3种号码策略等权名次融合 ${score.toFixed(3)}`,
+    ),
+  };
+}
+
 export const strategyMeta: Record<StrategyId, { name: string; description: string; limit: number }> = {
   xinao_add_sub_zodiac_v1: {
     name: "加减频率生肖主策略",
@@ -334,6 +388,11 @@ export const strategyMeta: Record<StrategyId, { name: string; description: strin
     description: "融合热度、冷门、生肖、波色、分区和主号联动的综合方案",
     limit: 20,
   },
+  hybrid_rank_v1: {
+    name: "生肖 + 号码综合",
+    description: "将加减频率生肖信号与生肖号码、热门号码、冷门号码方案按名次等权融合",
+    limit: 20,
+  },
 };
 
 export function generateStrategyResult(strategy: StrategyId, recentDraws: Draw[], issueNo: string): StrategyResult {
@@ -356,6 +415,9 @@ export function generateStrategyResult(strategy: StrategyId, recentDraws: Draw[]
 
   if (strategy === "xinao_add_sub_zodiac_v1") {
     return addSubZodiacResult(recentDraws, targetYear);
+  }
+  if (strategy === "hybrid_rank_v1") {
+    return hybridRankResult(recentDraws, targetYear, issueNo);
   }
 
   const hotScores = createNumberMap();
@@ -494,5 +556,12 @@ export function generateStrategyResult(strategy: StrategyId, recentDraws: Draw[]
 }
 
 export function allStrategies(): StrategyId[] {
-  return ["xinao_add_sub_zodiac_v1", "zodiac_special_v1", "hot_special_v1", "cold_special_v1", "knowledge_mix_v1"];
+  return [
+    "xinao_add_sub_zodiac_v1",
+    "zodiac_special_v1",
+    "hot_special_v1",
+    "cold_special_v1",
+    "knowledge_mix_v1",
+    "hybrid_rank_v1",
+  ];
 }

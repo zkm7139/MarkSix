@@ -27,6 +27,20 @@ class XinaoFeatureTests(unittest.TestCase):
         self.assertEqual(sum("次选生肖" in pick[3] for pick in picks), 3)
         self.assertLess(len([number for number, score in scores.items() if score > -1000]), 31)
 
+    def test_hybrid_strategy_combines_zodiac_and_number_rankings(self):
+        draws = [[((issue * 7 + offset * 8) % 49) + 1 for offset in range(6)] for issue in range(30)]
+        picks, special, _, scores = app.generate_strategy(
+            draws,
+            "hybrid_rank_v1",
+            target_issue_no="2026365",
+            recent_specials=[42] * 30,
+        )
+        self.assertEqual(len(picks), 6)
+        self.assertEqual(len({pick[0] for pick in picks}), 6)
+        self.assertNotIn(special, {pick[0] for pick in picks})
+        self.assertEqual(set(scores), set(app.ALL_NUMBERS))
+        self.assertTrue(all("名次融合" in pick[3] for pick in picks))
+
     def test_csv_import_prediction_and_review(self):
         first_date = date(2026, 1, 1)
         records = []
@@ -71,6 +85,32 @@ class XinaoFeatureTests(unittest.TestCase):
             )
             self.assertEqual(len(primary), 3)
             self.assertEqual(len(secondary), 3)
+            hybrid_run = conn.execute(
+                "SELECT id, status FROM prediction_runs WHERE issue_no=? AND strategy=?",
+                (predicted_issue, "hybrid_rank_v1"),
+            ).fetchone()
+            self.assertIsNotNone(hybrid_run)
+            self.assertEqual(hybrid_run["status"], "REVIEWED")
+            self.assertEqual(
+                conn.execute(
+                    "SELECT COUNT(*) FROM prediction_pools WHERE run_id=?",
+                    (hybrid_run["id"],),
+                ).fetchone()[0],
+                4,
+            )
+            conn.execute("DELETE FROM prediction_picks WHERE run_id=?", (hybrid_run["id"],))
+            conn.execute("DELETE FROM prediction_pools WHERE run_id=?", (hybrid_run["id"],))
+            conn.execute("DELETE FROM prediction_runs WHERE id=?", (hybrid_run["id"],))
+            conn.commit()
+            issues, runs = app.run_historical_backtest(conn, min_history=20)
+            self.assertEqual((issues, runs), (1, 1))
+            self.assertEqual(
+                conn.execute(
+                    "SELECT status FROM prediction_runs WHERE issue_no=? AND strategy=?",
+                    (predicted_issue, "hybrid_rank_v1"),
+                ).fetchone()["status"],
+                "REVIEWED",
+            )
         finally:
             conn.close()
 

@@ -11,7 +11,8 @@ export type StrategyId =
   | "zodiac_special_v1"
   | "hot_special_v1"
   | "cold_special_v1"
-  | "knowledge_mix_v1";
+  | "knowledge_mix_v1"
+  | "hybrid_rank_v1";
 
 export type StrategyResult = {
   strategy: StrategyId;
