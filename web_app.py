@@ -20,6 +20,7 @@ from marksix_local import (
     get_recent_reviews,
     get_reviewed_runs_for_issue,
     get_review_stats,
+    get_zodiac_recommendation_for_run,
     init_db,
 )
 
@@ -106,10 +107,11 @@ def _layout(title: str, body: str) -> str:
 <body>
   <div class=\"wrap\">
     <div class=\"top\">
-      <h2 style=\"margin:0\">香港六合彩本地看板</h2>
+      <h2 style=\"margin:0\">新澳门六合彩本地看板</h2>
       <div class=\"tabs\"><a href=\"/\">预测</a><a href=\"/review\">复盘</a></div>
     </div>
     {body}
+    <p class="muted">数据集：ashin005/chinese-lottery-open-data · CC BY 4.0 · 上游来源「新澳AI智算 1386668.com」</p>
   </div>
 </body>
 </html>"""
@@ -207,6 +209,14 @@ def render_home(db_path: str, issue_no: str = "") -> str:
         pool14 = [int(n) for n in (get_pool_numbers_for_run(conn, int(r["id"]), 14) or pool6)]
         pool20 = [int(n) for n in (get_pool_numbers_for_run(conn, int(r["id"]), 20) or pool6)]
         strategy_name = STRATEGY_LABELS.get(r["strategy"], r["strategy"])
+        primary, secondary = get_zodiac_recommendation_for_run(conn, int(r["id"]))
+        zodiac_html = ""
+        if primary or secondary:
+            zodiac_html = (
+                "<div class='pool-row'><b>主攻三肖:</b> " + "、".join(html.escape(z) for z in primary)
+                + "　<b>次选三肖:</b> " + "、".join(html.escape(z) for z in secondary)
+                + "　<b>六肖:</b> " + "、".join(html.escape(z) for z in primary + secondary) + "</div>"
+            )
         matched = sorted([int(n) for n in pool6 if int(n) in winning_main])
         matched_text = "｜".join(_fmt_num(n) for n in matched) if matched else "--"
         special_hit = special is not None and winning_special is not None and int(special) == winning_special
@@ -277,7 +287,7 @@ def render_home(db_path: str, issue_no: str = "") -> str:
         cards.append(
             f"<div class='card'><div><b>{html.escape(strategy_name)}</b></div>"
             f"<div class='muted'>期号: {html.escape(r['issue_no'])}</div>"
-            f"{pool_rows}</div>"
+            f"{zodiac_html}{pool_rows}</div>"
         )
 
     if not cards:
@@ -291,6 +301,14 @@ def render_home(db_path: str, issue_no: str = "") -> str:
         pool14 = [int(n) for n in (get_pool_numbers_for_run(conn, int(r["id"]), 14) or pool6)]
         pool20 = [int(n) for n in (get_pool_numbers_for_run(conn, int(r["id"]), 20) or pool6)]
         strategy_name = STRATEGY_LABELS.get(r["strategy"], r["strategy"])
+        primary, secondary = get_zodiac_recommendation_for_run(conn, int(r["id"]))
+        zodiac_html = ""
+        if primary or secondary:
+            zodiac_html = (
+                "<div class='pool-row'><b>主攻三肖:</b> " + "、".join(html.escape(z) for z in primary)
+                + "　<b>次选三肖:</b> " + "、".join(html.escape(z) for z in secondary)
+                + "　<b>六肖:</b> " + "、".join(html.escape(z) for z in primary + secondary) + "</div>"
+            )
         pool_rows = (
             _pool_line("6号池", pool6, special=special, special_text="待开奖")
             + _pool_line("10号池", pool10, special=special, special_text="待开奖")
@@ -301,7 +319,7 @@ def render_home(db_path: str, issue_no: str = "") -> str:
             "<div class='card'>"
             f"<div><b>{html.escape(strategy_name)}</b></div>"
             f"<div class='muted'>期号: {html.escape(r['issue_no'])}（下期预测）</div>"
-            f"{pool_rows}"
+            f"{zodiac_html}{pool_rows}"
             "</div>"
         )
 
@@ -474,7 +492,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Local Mark Six dashboard web server")
+    parser = argparse.ArgumentParser(description="新澳门六合彩本地看板")
     parser.add_argument("--host", default="127.0.0.1", help="Bind host")
     parser.add_argument("--port", type=int, default=8080, help="Bind port")
     parser.add_argument("--db", default=DB_PATH_DEFAULT, help="SQLite db path")

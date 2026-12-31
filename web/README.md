@@ -1,133 +1,87 @@
-# 香港六合彩特别号码预测项目
+# 新澳门六合彩 Web 看板
 
-这是一个可部署到 Vercel 的 Next.js 应用，核心目标是预测“下期特别号码候选池”，而不是 6 个正码。
+Next.js 本地/云端看板，提供新澳数据导入、生肖优先预测、历史记录和复盘。数据集来自 [`ashin005/chinese-lottery-open-data`](https://github.com/ashin005/chinese-lottery-open-data)，授权为 **CC BY 4.0**；再分发请同时注明该数据集及其上游标注来源「新澳AI智算 1386668.com」。
 
-## 当前能力
-- 以 `Mark_Six.csv` 作为本地历史种子数据
-- 自动补齐线上最新历史，支持：
-  - [Marksix6 香港彩 API](https://api3.marksix6.net/lottery_api.php?type=hk)
-  - [Lottolyzer 历史页](https://zh.lottolyzer.com/history/hong-kong/mark-six/page/1/per-page/50/summary-view)
-  - [HKJC 最近 30 期 JSON](https://bet.hkjc.com/contentserver/jcbw/cmc/last30draw.json)
-- Vercel Cron 自动同步最新期次，并写入 Postgres
-- 自动复盘特别号码是否命中候选池
-- 4 套特别号码预测方案：
-  - `zodiac_special_v1` 生肖号码方案
-  - `hot_special_v1` 热门号码方案
-  - `cold_special_v1` 冷门号码方案
-  - `knowledge_mix_v1` 其他方案
+## 一键部署到 Vercel
 
-## 特别号码预测方案
-1. 生肖号码方案
-   基于特别号生肖热度、生肖遗漏和生肖转移节奏，输出下期更可能出现的生肖对应号码，控制在 30 个以内。
-2. 热门号码方案
-   基于近期特别号频率、主号带动效应和相邻期开奖接力特征，输出热门特别号候选池。
-3. 冷门号码方案
-   基于长遗漏、低热度、分区缺口和波色缺口，输出具回补潜力的冷门特别号候选池。
-4. 其他方案
-   综合热度、冷门、生肖、波色、分区和主号联动，形成平衡型特别号候选池。
+将更改推送到可授权给 Vercel 的 GitHub 仓库后，点击：
 
-## 数据策略
-- 本地初始化优先读取 `Mark_Six.csv`
-- 自动同步默认使用 `RESULT_PROVIDER=hybrid`
-- `hybrid` 模式会合并：
-  - 本地 CSV
-  - 远程 CSV（如配置了 `RESULT_CSV_URL`）
-  - Marksix6 最新结果 API
-  - HKJC 官方 JSON
-  - Lottolyzer 历史页
-- 同一期号按 `issueNo` 去重，较新的远程来源会覆盖本地旧记录
+[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2F8280998%2FMarkSix&root-directory=web)
 
-说明：
-- `Mark_Six.csv` 不需要把所有字段都写进数据库，目前数据库只持久化预测真正需要的核心字段：
-  - `issueNo`
-  - `drawDate`
-  - `numbersJson`
-  - `specialNumber`
-  - `source`
-- 其他统计维度如生肖、波色、分区、冷热和主号联动在预测时动态计算。
+如果部署按钮无法访问源仓库，请先 Fork 到自己的 GitHub 账号，再在 Vercel 导入该 Fork，并将 **Root Directory** 设为 `web`。
 
-## 本地启动
-1. 安装依赖
-```bash
-npm install
-```
+1. 在 Vercel 为项目添加一个 Postgres 数据库（推荐 Neon），将连接串设置为 `DATABASE_URL`。必须在首次部署构建前配置，否则 Prisma schema 同步会失败。
+2. 在项目 **Settings → Environment Variables** 添加：
 
-2. 配置环境变量
+   | 变量 | 值 |
+   | --- | --- |
+   | `DATABASE_URL` | Vercel/Neon 提供的 PostgreSQL 连接串 |
+   | `CRON_SECRET` | 至少 32 字符的随机秘密；Cron 同步路由要求该变量 |
+   | `RESULT_PROVIDER` | `xinao` |
+   | `XINAO_HISTORY_CSV_PATH` | `./xinao-history.csv`（可选，本地 CSV 回退） |
+   | `XINAO_HISTORY_CSV_URL` | 留空使用 GitHub CSV；需要时可指定另一个 CSV URL |
+
+   `XINAO_LATEST_API_URL`、`XINAO_HISTORY_API_URL` 通常留空，程序会自动使用代码内置的公开 API 回退列表。设置后它们会优先于内置 API 尝试。
+
+3. Build and Development Settings：
+   - Framework Preset：`Next.js`
+   - Root Directory：`web`
+   - Install Command：`npm install`
+   - Build Command：`npm run vercel-build`
+   - Output Directory：保持 Vercel 默认值
+   - Node.js：20.x
+4. 部署成功后，Vercel 的 `vercel.json` Cron 会每天 UTC 14:00 更新数据和预测。Hobby 套餐支持的每日 Cron 频率符合此配置。
+5. 首次部署后，手动初始化历史数据库（把 URL 和密钥替换为项目实际值）：
+
+   ```bash
+   curl --fail-with-body \
+     -H "Authorization: Bearer $CRON_SECRET" \
+     "https://<your-project>.vercel.app/api/jobs/sync-latest"
+   ```
+
+   确认响应中 `ok: true` 后打开项目域名；首页显示最新一期、近期记录和主攻/次选生肖，`/history` 展示完整历史，`/review` 展示复盘。网页可公开访问，只有同步接口需要 `CRON_SECRET`。
+
+## 数据导入与更新
+
+首选 GitHub 每日更新的全量 CSV：
+
+- [`data/xinao-history.csv`](https://github.com/ashin005/chinese-lottery-open-data/blob/main/data/xinao-history.csv)
+- Raw CSV：`https://raw.githubusercontent.com/ashin005/chinese-lottery-open-data/main/data/xinao-history.csv`
+
+GitHub CSV 拉取失败时，按顺序回退到 `https://369777.cc/api/history-macau.json`、`https://1234kj.com/api/opencode/2033?type=all`、`https://369777.cc/api/latest.json`、`https://1234kj.com/api/opencode/2033?type=new`。同时支持本地 `xinao-history.csv` 和手动配置的 CSV URL。CSV 内旧式 `26/364` 期号会规范化为 `2026364`。
+
+历史和预测查询只显示带 `xinao_` 数据源标记的记录；已有非新澳开奖记录不会被删除或混入新看板。
+
 ```bash
 cp .env.example .env
-```
-
-3. 初始化数据库
-```bash
+npm install
 npx prisma generate
 npx prisma db push
-```
-
-4. 导入历史数据
-```bash
 npm run bootstrap:history
-```
-
-5. 启动项目
-```bash
 npm run dev
 ```
 
-## API
-- `GET /api/jobs/sync-latest`
-  - 功能：同步历史 + 复盘最新已开奖期 + 生成下一期特别号预测
-  - 认证：支持 `Authorization: Bearer <CRON_SECRET>` 或 `x-cron-secret: <CRON_SECRET>`
-- `POST /api/predictions/generate`
-  - 功能：手动生成某一期或下一期特别号预测
-  - 请求体示例：
-```json
-{
-  "issueNo": "26/037",
-  "strategies": ["zodiac_special_v1", "hot_special_v1"]
-}
-```
+支持的环境变量：
 
-## Vercel 必需变量
 ```env
-DATABASE_URL="auto-injected-by-vercel-neon"
+DATABASE_URL="postgresql://..."
 CRON_SECRET="replace-with-a-long-random-string"
-RESULT_PROVIDER="hybrid"
-MARKSIX6_API_URL="https://api3.marksix6.net/lottery_api.php?type=hk"
-LOCAL_RESULT_CSV_PATH="./Mark_Six.csv"
-OFFICIAL_RESULT_URL="https://bet.hkjc.com/contentserver/jcbw/cmc/last30draw.json"
-LOTTOLYZER_HISTORY_URL="https://zh.lottolyzer.com/history/hong-kong/mark-six"
+RESULT_PROVIDER="xinao"
+XINAO_HISTORY_CSV_PATH="./xinao-history.csv"
+XINAO_HISTORY_CSV_URL=""
+XINAO_LATEST_API_URL=""
+XINAO_HISTORY_API_URL=""
 ```
 
-说明：
-- `DATABASE_URL` 由 Neon 集成自动注入，一般不用手填。
-- 其他 5 个变量建议在 Vercel 项目里手动添加到 `Production` 和 `Preview`。
+`XINAO_HISTORY_CSV_URL` 可覆盖 GitHub CSV 地址；`XINAO_LATEST_API_URL` 与 `XINAO_HISTORY_API_URL` 可在默认公开 API 之前插入自定义回退地址。数据获取顺序是：GitHub 全量 CSV → 本地/配置 CSV → 369777 与 1234kj 公开 API。`RESULT_PROVIDER=csv` 可用于离线读取本地全量文件。所有来源都不可用且没有有效本地 CSV 时，同步会返回明确错误，不会回退到其他地区的开奖记录。
 
-## 部署到 Vercel
-1. 推送代码到 GitHub。
-2. 在 Vercel 导入仓库，并把 Root Directory 设为 `web`。
-3. 在项目的 `Storage` 或 `Marketplace` 中安装 Neon，并创建数据库。
-4. 确认 `DATABASE_URL` 已被 Neon 自动注入。
-5. 在项目 `Settings -> Environment Variables` 中新增：
-   - `CRON_SECRET`
-   - `RESULT_PROVIDER=hybrid`
-   - `LOCAL_RESULT_CSV_PATH=./Mark_Six.csv`
-   - `OFFICIAL_RESULT_URL=https://bet.hkjc.com/contentserver/jcbw/cmc/last30draw.json`
-   - `LOTTOLYZER_HISTORY_URL=https://zh.lottolyzer.com/history/hong-kong/mark-six`
-6. Build Command 使用：
-```bash
-npm run vercel-build
-```
-7. 首次部署后手动触发一次：
-   - `GET /api/jobs/sync-latest`
-8. 后续由 `vercel.json` 中的 cron 自动执行。
+## 策略与复盘
 
-## 历史补录
-如果你有更早的 CSV 文件，可放到 `data/history/` 后执行：
-```bash
-npm run backfill:history -- --path ./data/history --from-year 1993 --to-year 2007
-```
+默认主策略“加减频率生肖主策略”：取最新一期 6 个正码，两两相加/相减，和值超过 50 减 50，统计结果对应的生肖。2026 马年映射中马为 `01、13、25、37、49`。策略对刚开特码生肖降 1 分；近 10 期平码出现超过 5 次的生肖，每多出现一次降 0.15 分。选肖时只保留一个最高频生肖，再结合中高频和中位频率分散成主攻 3 肖、次选 3 肖和六肖。
 
-完成后可审计：
-```bash
-npm run audit:history
-```
+原有生肖、热门、冷门和综合特别号策略继续保留。候选号码仍保存在数据库中，用于开奖复盘；生肖主策略的生肖分组也会保存并在看板显示。
+
+- `GET /api/jobs/sync-latest`：同步数据、复盘最新已开奖期并生成下一期策略。支持 `Authorization: Bearer <CRON_SECRET>` 或 `x-cron-secret: <CRON_SECRET>`。
+- `POST /api/predictions/generate`：手动生成预测；期号格式为 7 位纯数字，例如 `{"issueNo":"2026364"}`。
+
+开奖/预测仅用于历史统计和研究，不代表真实概率或中奖保证。

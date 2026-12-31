@@ -1,5 +1,5 @@
 import { prisma } from "../src/lib/prisma";
-import { loadDrawRecords } from "../src/lib/data-source";
+import { loadXinaoBootstrapRecords } from "../src/lib/data-source";
 import { upsertDrawRecords } from "../src/lib/history-store";
 import { generatePredictionsForNextIssue } from "../src/lib/prediction-service";
 
@@ -18,7 +18,7 @@ async function run() {
     return;
   }
 
-  const records = await loadDrawRecords();
+  const records = await loadXinaoBootstrapRecords();
   const synced = await upsertDrawRecords(records);
 
   await prisma.systemState.upsert({

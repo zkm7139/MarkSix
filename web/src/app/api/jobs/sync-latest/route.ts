@@ -6,7 +6,7 @@ import { generatePredictionsForNextIssue, reviewIssue } from "@/lib/prediction-s
 function authorized(request: Request): boolean {
   const secret = process.env.CRON_SECRET;
   if (!secret) {
-    return true;
+    return false;
   }
 
   const token = request.headers.get("x-cron-secret") ?? "";
@@ -24,6 +24,9 @@ function authorized(request: Request): boolean {
 
 export async function GET(request: Request) {
   try {
+    if (!process.env.CRON_SECRET) {
+      return NextResponse.json({ error: "CRON_SECRET is not configured" }, { status: 503 });
+    }
     if (!authorized(request)) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }

@@ -2,11 +2,12 @@ import { parse } from "csv-parse/sync";
 import fs from "node:fs";
 import path from "node:path";
 import { type CsvDrawRecord } from "@/lib/types";
+import { normalizeIssueNo } from "@/lib/marksix";
 
-const ISSUE_KEYS = ["期号", "期數"];
-const DATE_KEYS = ["日期"];
-const COMBINED_NUMBERS_KEYS = ["中奖号码", "中獎號碼"];
-const SPECIAL_KEYS = ["特别号码", "特別號碼"];
+const ISSUE_KEYS = ["期号", "期號", "期數", "issueNo", "issue_no", "drawNo", "expect", "qihao"];
+const DATE_KEYS = ["日期", "开奖日期", "date", "drawDate", "draw_date", "openTime"];
+const COMBINED_NUMBERS_KEYS = ["中奖号码", "中獎號碼", "正码", "正碼", "numbers", "result", "openCode"];
+const SPECIAL_KEYS = ["特别号码", "特別號碼", "特码", "特碼", "specialNumber", "special", "n7", "no7"];
 
 function normalizeHeaderKey(key: string): string {
   return key.replace(/\uFEFF/g, "").trim();
@@ -23,27 +24,36 @@ function pickValue(row: Record<string, string>, keys: string[]): string | undefi
 
 function parseNumbers(value: string): number[] {
   return value
-    .split(",")
-    .map((n) => Number(n.trim()))
+    .split(/[^\d]+/)
+    .filter(Boolean)
+    .map((n) => Number(n))
     .filter((n) => Number.isInteger(n) && n >= 1 && n <= 49);
 }
 
 function parseSplitNumberColumns(row: Record<string, string>): number[] {
-  const n1Key = ["中奖号码 1", "中獎號碼 1", "1"].find(
-    (k) => row[k] !== undefined && `${row[k]}`.trim() !== "",
-  );
-  if (!n1Key) {
+  const keysByNumber = Array.from({ length: 6 }, (_, index) => {
+    const number = index + 1;
+    return [
+      String(number),
+      `中奖号码 ${number}`,
+      `中獎號碼 ${number}`,
+      `平码${number}`,
+      `正码 ${number}`,
+      `正碼 ${number}`,
+      `正码${number}`,
+      `正碼${number}`,
+      `n${number}`,
+      `no${number}`,
+    ];
+  });
+  const values = keysByNumber.map((keys) => pickValue(row, keys));
+  if (values.some((value) => value === undefined)) {
     return [];
   }
-
-  const keys = [n1Key, "2", "3", "4", "5", "6"];
-  if (keys.some((k) => row[k] === undefined || `${row[k]}`.trim() === "")) {
-    return [];
-  }
-
-  return keys
-    .map((k) => Number(`${row[k]}`.trim()))
-    .filter((n) => Number.isInteger(n) && n >= 1 && n <= 49);
+  const numbers = values.map((value) => Number(value));
+  return numbers.every((number) => Number.isInteger(number) && number >= 1 && number <= 49)
+    ? numbers
+    : [];
 }
 
 export function parseDrawCsv(csvRaw: string): CsvDrawRecord[] {
@@ -60,9 +70,11 @@ export function parseDrawCsv(csvRaw: string): CsvDrawRecord[] {
         row[normalizeHeaderKey(k)] = v;
       }
 
-      const issueNo = pickValue(row, ISSUE_KEYS);
+      const issueNo = normalizeIssueNo(pickValue(row, ISSUE_KEYS));
       const drawDateText = pickValue(row, DATE_KEYS);
-      const drawDate = drawDateText ? new Date(`${drawDateText}T12:00:00Z`) : null;
+      const drawDate = drawDateText
+        ? new Date(/^\d{4}-\d{2}-\d{2}$/.test(drawDateText) ? `${drawDateText}T12:00:00Z` : drawDateText)
+        : null;
 
       let numbers: number[] = [];
       const combined = pickValue(row, COMBINED_NUMBERS_KEYS);
@@ -73,7 +85,10 @@ export function parseDrawCsv(csvRaw: string): CsvDrawRecord[] {
       }
 
       const specialText = pickValue(row, SPECIAL_KEYS);
-      const specialNumber = Number(specialText);
+      const specialNumber = Number(specialText ?? numbers[6]);
+      if (numbers.length >= 7) {
+        numbers = numbers.slice(0, 6);
+      }
 
       if (!issueNo || !drawDate || Number.isNaN(drawDate.getTime())) {
         return null;

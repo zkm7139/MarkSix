@@ -15,6 +15,7 @@ function parseJsonArray(text: string): number[] {
 
 export default async function ReviewPage() {
   const reviews = await prisma.predictionReview.findMany({
+    where: { draw: { source: { startsWith: "xinao_" } } },
     include: {
       run: true,
       draw: true,
@@ -25,7 +26,10 @@ export default async function ReviewPage() {
 
   const stats = await prisma.predictionRun.groupBy({
     by: ["strategy"],
-    where: { status: "REVIEWED" },
+    where: {
+      status: "REVIEWED",
+      review: { is: { draw: { source: { startsWith: "xinao_" } } } },
+    },
     _avg: { hitRate: true, hitCount: true },
     _count: { _all: true },
   });
@@ -35,7 +39,7 @@ export default async function ReviewPage() {
       <div className="section-head">
         <div>
           <p className="eyebrow">Review</p>
-          <h2>特别号码复盘</h2>
+          <h2>新澳门六合彩复盘</h2>
         </div>
         <p className="kv">命中以“候选池是否包含当期特别号”为准，命中率按命中数除以候选数计算。</p>
       </div>

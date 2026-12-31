@@ -17,34 +17,55 @@ function resolveSource(record: CsvDrawRecord): string {
 
 export async function upsertDrawRecords(records: CsvDrawRecord[]) {
   const merged = sortAndDedupe(records);
-  let inserted = 0;
-  let updated = 0;
-  let latestIssue = "";
+  const existingByIssue = new Map<string, {
+    drawDate: Date;
+    numbersJson: string;
+    specialNumber: number;
+    source: string | null;
+  }>();
+  const issueChunks: string[][] = [];
+  for (let index = 0; index < merged.length; index += 500) {
+    issueChunks.push(merged.slice(index, index + 500).map((record) => record.issueNo));
+  }
 
-  for (const record of merged) {
-    const numbersJson = JSON.stringify(record.numbers);
-    const source = resolveSource(record);
-    const existing = await prisma.draw.findUnique({
-      where: { issueNo: record.issueNo },
+  for (const issues of issueChunks) {
+    const existing = await prisma.draw.findMany({
+      where: { issueNo: { in: issues } },
       select: {
+        issueNo: true,
         drawDate: true,
         numbersJson: true,
         specialNumber: true,
         source: true,
       },
     });
+    for (const draw of existing) {
+      existingByIssue.set(draw.issueNo, draw);
+    }
+  }
+
+  const newRecords = merged.filter((record) => !existingByIssue.has(record.issueNo));
+  const inserted = newRecords.length === 0
+    ? 0
+    : (await prisma.draw.createMany({
+      data: newRecords.map((record) => ({
+        issueNo: record.issueNo,
+        drawDate: record.drawDate,
+        numbersJson: JSON.stringify(record.numbers),
+        specialNumber: record.specialNumber,
+        source: resolveSource(record),
+      })),
+      skipDuplicates: true,
+    })).count;
+  let updated = 0;
+  let latestIssue = "";
+
+  for (const record of merged) {
+    const numbersJson = JSON.stringify(record.numbers);
+    const source = resolveSource(record);
+    const existing = existingByIssue.get(record.issueNo);
 
     if (!existing) {
-      await prisma.draw.create({
-        data: {
-          issueNo: record.issueNo,
-          drawDate: record.drawDate,
-          numbersJson,
-          specialNumber: record.specialNumber,
-          source,
-        },
-      });
-      inserted += 1;
       latestIssue = record.issueNo;
       continue;
     }

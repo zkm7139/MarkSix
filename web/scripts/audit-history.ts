@@ -1,12 +1,18 @@
 import { prisma } from "../src/lib/prisma";
 
 function parseIssue(issueNo: string): { year: string; seq: number } | null {
-  const [year, seqText] = issueNo.split("/");
-  const seq = Number(seqText);
-  if (!year || Number.isNaN(seq)) {
+  const numeric = issueNo.match(/^(20\d{2})(\d{3})$/);
+  if (numeric) {
+    return { year: numeric[1], seq: Number(numeric[2]) };
+  }
+  const slash = issueNo.match(/^(\d{2}|\d{4})\/(\d{1,3})$/);
+  if (!slash) {
     return null;
   }
-  return { year, seq };
+  const year = slash[1].length === 2
+    ? String(Number(slash[1]) >= 80 ? 1900 + Number(slash[1]) : 2000 + Number(slash[1]))
+    : slash[1];
+  return { year, seq: Number(slash[2]) };
 }
 
 function checkNumbers(numbers: number[]): string[] {
@@ -30,7 +36,10 @@ function checkNumbers(numbers: number[]): string[] {
 }
 
 async function run() {
-  const draws = await prisma.draw.findMany({ orderBy: { drawDate: "asc" } });
+  const draws = await prisma.draw.findMany({
+    where: { source: { startsWith: "xinao_" } },
+    orderBy: { drawDate: "asc" },
+  });
 
   if (draws.length === 0) {
     console.log("No draw records found.");

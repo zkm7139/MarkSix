@@ -5,6 +5,7 @@ import argparse
 import csv
 import io
 import json
+import os
 import re
 import sqlite3
 import time
@@ -16,8 +17,19 @@ from urllib.request import Request, urlopen
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 DB_PATH_DEFAULT = str(SCRIPT_DIR / "marksix_local.db")
-CSV_PATH_DEFAULT = str(SCRIPT_DIR / "Mark_Six.csv")
+CSV_PATH_DEFAULT = str(SCRIPT_DIR / "xinao-history.csv")
 OFFICIAL_URL_DEFAULT = "https://bet.hkjc.com/contentserver/jcbw/cmc/last30draw.json"
+GITHUB_XINAO_CSV_URLS = [
+    "https://raw.githubusercontent.com/ashin005/chinese-lottery-open-data/main/data/xinao-history.csv",
+    "https://raw.githubusercontent.com/ashin005/chinese-lottery-open-data/master/data/xinao-history.csv",
+]
+XINAO_API_URLS = [
+    "https://369777.cc/api/history-macau.json",
+    "https://1234kj.com/api/opencode/2033?type=all",
+    "https://369777.cc/api/latest.json",
+    "https://1234kj.com/api/opencode/2033?type=new",
+]
+XINAO_CSV_PATH_DEFAULT = str(SCRIPT_DIR / "xinao-history.csv")
 THIRD_PARTY_MAX_PAGES_DEFAULT = 60
 THIRD_PARTY_URLS_DEFAULT: List[str] = [
     "https://lottolyzer.com/history/hong-kong/mark-six/page/1/per-page/50/summary-view",
@@ -25,6 +37,7 @@ THIRD_PARTY_URLS_DEFAULT: List[str] = [
 MINED_CONFIG_KEY = "mined_strategy_config_v1"
 ALL_NUMBERS = list(range(1, 50))
 STRATEGY_LABELS = {
+    "xinao_add_sub_zodiac_v1": "加减频率生肖主策略",
     "balanced_v1": "组合策略",
     "hot_v1": "热号策略",
     "cold_rebound_v1": "冷号回补",
@@ -32,7 +45,8 @@ STRATEGY_LABELS = {
     "ensemble_v2": "集成投票",
     "pattern_mined_v1": "规律挖掘",
 }
-STRATEGY_IDS = ["balanced_v1", "hot_v1", "cold_rebound_v1", "momentum_v1", "ensemble_v2", "pattern_mined_v1"]
+STRATEGY_IDS = ["xinao_add_sub_zodiac_v1", "balanced_v1", "hot_v1", "cold_rebound_v1", "momentum_v1", "ensemble_v2", "pattern_mined_v1"]
+ZODIAC_SEQUENCE = ["鼠", "牛", "虎", "兔", "龙", "蛇", "马", "羊", "猴", "鸡", "狗", "猪"]
 
 
 @dataclass
@@ -165,6 +179,21 @@ def _pick(row: Dict[str, str], keys: Sequence[str]) -> str:
     return ""
 
 
+def normalize_issue_no(issue_no: object) -> str:
+    text = str(issue_no or "").strip()
+    if re.fullmatch(r"20\d{5}", text):
+        return text
+    numeric = re.fullmatch(r"(\d{4})/(\d{1,3})", text)
+    if numeric:
+        return f"{numeric.group(1)}{numeric.group(2).zfill(3)}"
+    short = re.fullmatch(r"(\d{2})/(\d{1,3})", text)
+    if short:
+        short_year = int(short.group(1))
+        year = 1900 + short_year if short_year >= 80 else 2000 + short_year
+        return f"{year}{short.group(2).zfill(3)}"
+    return ""
+
+
 def _parse_date(date_text: str) -> Optional[str]:
     text = date_text.strip()
     if not text:
@@ -182,10 +211,7 @@ def _parse_date(date_text: str) -> Optional[str]:
 
 def _parse_numbers(value: str) -> List[int]:
     out: List[int] = []
-    for token in value.replace("，", ",").split(","):
-        token = token.strip()
-        if not token:
-            continue
+    for token in re.findall(r"\d+", value):
         try:
             n = int(token)
         except ValueError:
@@ -193,6 +219,31 @@ def _parse_numbers(value: str) -> List[int]:
         if 1 <= n <= 49:
             out.append(n)
     return out
+
+
+def _parse_split_numbers(row: Dict[str, str]) -> List[int]:
+    groups = []
+    for number in range(1, 7):
+        groups.append(
+            [
+                str(number),
+                f"中奖号码 {number}",
+                f"中獎號碼 {number}",
+                f"平码{number}",
+                f"正码{number}",
+                f"正碼{number}",
+                f"正码 {number}",
+                f"正碼 {number}",
+                f"n{number}",
+                f"no{number}",
+            ]
+        )
+    values = [_pick(row, keys) for keys in groups]
+    try:
+        numbers = [int(value) for value in values]
+    except ValueError:
+        return []
+    return numbers if all(1 <= number <= 49 for number in numbers) else []
 
 
 def parse_draw_csv(csv_path: str) -> List[DrawRecord]:
@@ -205,31 +256,17 @@ def parse_draw_csv(csv_path: str) -> List[DrawRecord]:
         reader = csv.DictReader(f)
         for raw in reader:
             row = {k.strip(): (v or "").strip() for k, v in raw.items() if k}
-            issue_no = _pick(row, ["期号", "期數", "issueNo", "issue_no"])
-            draw_date = _parse_date(_pick(row, ["日期", "date", "drawDate", "draw_date"]))
-            special = _pick(row, ["特别号码", "特別號碼", "special", "specialNumber", "no7", "n7"])
+            issue_no = normalize_issue_no(_pick(row, ["期号", "期號", "期數", "issueNo", "issue_no", "issue", "expect", "qihao"]))
+            draw_date = _parse_date(_pick(row, ["日期", "开奖日期", "date", "drawDate", "draw_date", "openTime"]))
+            special = _pick(row, ["特别号码", "特別號碼", "特码", "特碼", "special", "specialNumber", "no7", "n7"])
 
-            numbers = _parse_numbers(_pick(row, ["中奖号码", "中獎號碼", "numbers", "result"]))
+            numbers = _parse_numbers(_pick(row, ["中奖号码", "中獎號碼", "正码", "正碼", "numbers", "nums", "result", "openCode", "openNumbers"]))
+            if len(numbers) >= 7:
+                if not special:
+                    special = str(numbers[6])
+                numbers = numbers[:6]
             if len(numbers) != 6:
-                split_keys = ["中奖号码 1", "中獎號碼 1", "1"], ["2"], ["3"], ["4"], ["5"], ["6"]
-                split_nums: List[int] = []
-                ok = True
-                for key_group in split_keys:
-                    value = _pick(row, list(key_group))
-                    if not value:
-                        ok = False
-                        break
-                    try:
-                        n = int(value)
-                    except ValueError:
-                        ok = False
-                        break
-                    if not (1 <= n <= 49):
-                        ok = False
-                        break
-                    split_nums.append(n)
-                if ok:
-                    numbers = split_nums
+                numbers = _parse_split_numbers(row)
 
             try:
                 special_n = int(special)
@@ -259,34 +296,20 @@ def parse_draw_csv(csv_path: str) -> List[DrawRecord]:
 
 def parse_draw_csv_text(csv_text: str) -> List[DrawRecord]:
     records: List[DrawRecord] = []
-    reader = csv.DictReader(io.StringIO(csv_text))
+    reader = csv.DictReader(io.StringIO(csv_text.lstrip("\ufeff")))
     for raw in reader:
         row = {k.strip(): (v or "").strip() for k, v in raw.items() if k}
-        issue_no = _pick(row, ["期号", "期數", "issueNo", "issue_no"])
-        draw_date = _parse_date(_pick(row, ["日期", "date", "drawDate", "draw_date"]))
-        special = _pick(row, ["特别号码", "特別號碼", "special", "specialNumber", "no7", "n7"])
+        issue_no = normalize_issue_no(_pick(row, ["期号", "期號", "期數", "issueNo", "issue_no", "issue", "expect", "qihao"]))
+        draw_date = _parse_date(_pick(row, ["日期", "开奖日期", "date", "drawDate", "draw_date", "openTime"]))
+        special = _pick(row, ["特别号码", "特別號碼", "特码", "特碼", "special", "specialNumber", "no7", "n7"])
 
-        numbers = _parse_numbers(_pick(row, ["中奖号码", "中獎號碼", "numbers", "result"]))
+        numbers = _parse_numbers(_pick(row, ["中奖号码", "中獎號碼", "正码", "正碼", "numbers", "nums", "result", "openCode", "openNumbers"]))
+        if len(numbers) >= 7:
+            if not special:
+                special = str(numbers[6])
+            numbers = numbers[:6]
         if len(numbers) != 6:
-            split_keys = ["中奖号码 1", "中獎號碼 1", "1"], ["2"], ["3"], ["4"], ["5"], ["6"]
-            split_nums: List[int] = []
-            ok = True
-            for key_group in split_keys:
-                value = _pick(row, list(key_group))
-                if not value:
-                    ok = False
-                    break
-                try:
-                    n = int(value)
-                except ValueError:
-                    ok = False
-                    break
-                if not (1 <= n <= 49):
-                    ok = False
-                    break
-                split_nums.append(n)
-            if ok:
-                numbers = split_nums
+            numbers = _parse_split_numbers(row)
 
         try:
             special_n = int(special)
@@ -323,15 +346,16 @@ def _to_int(value: object) -> Optional[int]:
 
 
 def _extract_issue_no(row: Dict[str, object]) -> str:
-    for key in ("issueNo", "drawNo", "draw", "issue", "period", "id"):
+    for key in ("issueNo", "issue_no", "issueNum", "periodNo", "drawNo", "draw", "issue", "period", "expect", "qihao", "id", "期号", "期號", "期數"):
         text = str(row.get(key, "")).strip()
-        if text and "/" in text:
-            return text
+        normalized = normalize_issue_no(text)
+        if normalized:
+            return normalized
     return ""
 
 
 def _extract_draw_date(row: Dict[str, object]) -> Optional[str]:
-    for key in ("date", "drawDate", "draw_date", "drawdate", "dt"):
+    for key in ("date", "drawDate", "draw_date", "drawdate", "dt", "dateTime", "draw_time", "openTime", "opentime", "open_time", "开奖日期", "日期"):
         value = row.get(key)
         if value is None:
             continue
@@ -343,15 +367,21 @@ def _extract_draw_date(row: Dict[str, object]) -> Optional[str]:
 
 def _extract_main_numbers(row: Dict[str, object]) -> List[int]:
     split = []
-    for key in ("n1", "n2", "n3", "n4", "n5", "n6", "no1", "no2", "no3", "no4", "no5", "no6"):
-        if key in row:
+    for index in range(1, 7):
+        for key in (
+            f"n{index}", f"no{index}", f"平码{index}", f"正码{index}", f"正碼{index}",
+            f"平码 {index}", f"正码 {index}", f"中奖号码 {index}", f"中獎號碼 {index}",
+        ):
+            if key not in row:
+                continue
             n = _to_int(row.get(key))
             if n is not None:
                 split.append(n)
+                break
     if len(split) >= 6:
         return split[:6]
 
-    for key in ("numbers", "nos", "no", "result", "main"):
+    for key in ("numbers", "nums", "mainNumbers", "main_numbers", "nos", "no", "result", "main", "openCode", "opencode", "openNumbers", "openNumber", "openNum", "中奖号码", "中獎號碼", "正码", "正碼"):
         nums = _parse_numbers(str(row.get(key, "")))
         if len(nums) >= 6:
             return nums[:6]
@@ -359,11 +389,11 @@ def _extract_main_numbers(row: Dict[str, object]) -> List[int]:
 
 
 def _extract_special_number(row: Dict[str, object]) -> Optional[int]:
-    for key in ("specialNumber", "special", "sno", "sn", "bonus", "extra", "n7", "no7"):
+    for key in ("specialNumber", "special_number", "special", "specialNo", "specialCode", "sno", "sn", "bonus", "extra", "n7", "no7", "特码", "特碼", "特别号码", "特別號碼"):
         n = _to_int(row.get(key))
         if n is not None:
             return n
-    for key in ("result", "no", "numbers"):
+    for key in ("result", "no", "numbers", "openCode", "opencode", "openNum", "openNumber"):
         nums = _parse_numbers(str(row.get(key, "")))
         if len(nums) >= 7:
             n = nums[6]
@@ -376,11 +406,17 @@ def parse_official_json(payload: object) -> List[DrawRecord]:
     if isinstance(payload, list):
         rows = [r for r in payload if isinstance(r, dict)]
     elif isinstance(payload, dict):
-        for key in ("data", "results", "rows", "items", "draws", "list"):
+        if _extract_issue_no(payload):
+            rows = [payload]
+        for key in ("data", "results", "rows", "items", "draws", "list", "history", "records", "latest", "current"):
             item = payload.get(key)
-            if isinstance(item, list):
+            if isinstance(item, list) and item:
                 rows = [r for r in item if isinstance(r, dict)]
                 break
+            if isinstance(item, dict):
+                nested = parse_official_json(item)
+                if nested:
+                    return nested
 
     out: List[DrawRecord] = []
     for row in rows:
@@ -443,6 +479,52 @@ def fetch_records_from_url(url: str, source_label: str, third_party_max_pages: i
         return records
 
     raise RuntimeError(f"{source_label} parsed 0 records.")
+
+
+def load_xinao_csv_records() -> List[DrawRecord]:
+    configured_url = os.environ.get("XINAO_HISTORY_CSV_URL", "").strip()
+    urls: List[str] = [configured_url] if configured_url else list(GITHUB_XINAO_CSV_URLS)
+    failures: List[str] = []
+
+    for url in dict.fromkeys(urls):
+        try:
+            records = fetch_records_from_url(url, "新澳全量CSV")
+            if records:
+                return records
+        except Exception as exc:
+            failures.append(f"{url}: {exc}")
+    local_path = Path(os.environ.get("XINAO_HISTORY_CSV_PATH", XINAO_CSV_PATH_DEFAULT))
+    if local_path.is_file():
+        records = parse_draw_csv(str(local_path))
+        if records:
+            return records
+        failures.append(f"{local_path}: no valid CSV records")
+    raise RuntimeError("新澳全量历史CSV不可用：" + " | ".join(failures))
+
+
+def fetch_xinao_api_records() -> List[DrawRecord]:
+    failures: List[str] = []
+    urls = [
+        os.environ.get("XINAO_LATEST_API_URL", "").strip(),
+        os.environ.get("XINAO_HISTORY_API_URL", "").strip(),
+        *XINAO_API_URLS,
+    ]
+    for url in dict.fromkeys(url for url in urls if url):
+        try:
+            return fetch_records_from_url(url, "公开六合彩API")
+        except Exception as exc:
+            failures.append(f"{url}: {exc}")
+    raise RuntimeError("公开API均不可用：" + " | ".join(failures))
+
+
+def fetch_xinao_records() -> List[DrawRecord]:
+    try:
+        return load_xinao_csv_records()
+    except Exception as csv_error:
+        try:
+            return fetch_xinao_api_records()
+        except Exception as api_error:
+            raise RuntimeError(f"GitHub/本地全量CSV不可用：{csv_error}；公开API不可用：{api_error}") from api_error
 
 
 def parse_lottolyzer_html(raw_html: str) -> List[DrawRecord]:
@@ -635,6 +717,9 @@ def has_any_draw(conn: sqlite3.Connection) -> bool:
 
 
 def parse_issue(issue_no: str) -> Optional[Tuple[str, int, int]]:
+    normalized = normalize_issue_no(issue_no)
+    if normalized:
+        return normalized[:4], int(normalized[4:]), 3
     parts = issue_no.split("/")
     if len(parts) != 2:
         return None
@@ -653,6 +738,8 @@ def issue_sort_key(issue_no: str) -> Optional[int]:
 
 
 def build_issue(year_s: str, seq: int, width: int) -> str:
+    if len(year_s) == 4:
+        return f"{year_s}{str(seq).zfill(3)}"
     return f"{year_s}/{str(seq).zfill(width)}"
 
 
@@ -661,6 +748,8 @@ def next_issue(issue_no: str) -> str:
     if not parsed:
         return issue_no
     year, seq, width = parsed
+    if len(year) == 4:
+        return f"{int(year) + 1}001" if seq >= 366 else f"{year}{str(seq + 1).zfill(3)}"
     return f"{year}/{str(seq + 1).zfill(width)}"
 
 
@@ -822,6 +911,88 @@ def _pick_top_six(scores: Dict[int, float], reason: str) -> List[Tuple[int, int,
                 break
 
     return [(n, idx + 1, s, f"{reason} score={s:.4f}") for idx, (n, s) in enumerate(picked)]
+
+
+def _year_from_issue(issue_no: str, fallback: int = 2026) -> int:
+    normalized = normalize_issue_no(issue_no)
+    return int(normalized[:4]) if normalized else fallback
+
+
+def _zodiac_for_number(number: int, year: int) -> str:
+    year_zodiac_index = (6 + year - 2026) % 12
+    return ZODIAC_SEQUENCE[(year_zodiac_index - (number - 1)) % 12]
+
+
+def _numbers_for_zodiac(zodiac: str, year: int) -> List[int]:
+    return [number for number in ALL_NUMBERS if _zodiac_for_number(number, year) == zodiac]
+
+
+def _add_sub_zodiac_strategy(
+    draws: List[List[int]],
+    recent_specials: Sequence[int],
+    year: int,
+) -> Tuple[List[Tuple[int, int, float, str]], int, float, Dict[int, float]]:
+    if not draws or len(draws[0]) != 6:
+        raise RuntimeError("加减频率策略需要最新一期的六个正码")
+
+    frequencies = {zodiac: 0 for zodiac in ZODIAC_SEQUENCE}
+    latest = draws[0]
+    for left in range(6):
+        for right in range(left + 1, 6):
+            total = latest[left] + latest[right]
+            wrapped_sum = total - 50 if total > 50 else total
+            raw_difference = latest[left] - latest[right]
+            difference = raw_difference + 50 if raw_difference < 0 else raw_difference
+            for result in (wrapped_sum, difference):
+                if 1 <= result <= 50:
+                    zodiac = _zodiac_for_number(result, year)
+                    frequencies[zodiac] += 1
+
+    main_counts = {zodiac: 0 for zodiac in ZODIAC_SEQUENCE}
+    for draw in draws[:10]:
+        for number in draw:
+            main_counts[_zodiac_for_number(number, year)] += 1
+    just_opened = _zodiac_for_number(int(recent_specials[0]), year) if recent_specials else None
+    adjusted = {
+        zodiac: frequencies[zodiac]
+        - (1.0 if zodiac == just_opened else 0.0)
+        - max(0, main_counts[zodiac] - 5) * 0.15
+        for zodiac in ZODIAC_SEQUENCE
+    }
+    by_score = lambda zodiac: (-adjusted[zodiac], -frequencies[zodiac], ZODIAC_SEQUENCE.index(zodiac))
+    by_frequency = sorted(ZODIAC_SEQUENCE, key=lambda zodiac: (-frequencies[zodiac], *by_score(zodiac)))
+    highest_frequency = frequencies[by_frequency[0]]
+    selected = [next(zodiac for zodiac in by_frequency if frequencies[zodiac] == highest_frequency)]
+
+    def add_band(band: Sequence[str], limit: int) -> None:
+        added = 0
+        for zodiac in sorted(band, key=by_score):
+            if len(selected) == 6 or added == limit:
+                break
+            if frequencies[zodiac] == highest_frequency:
+                continue
+            if zodiac not in selected:
+                selected.append(zodiac)
+                added += 1
+
+    add_band(by_frequency[1:6], 2)
+    add_band(by_frequency[5:11], 3)
+    add_band(ZODIAC_SEQUENCE, 6)
+
+    picks: List[Tuple[int, int, float, str]] = []
+    number_scores = {number: -1000.0 for number in ALL_NUMBERS}
+    for group_index, zodiac in enumerate(selected):
+        members = _numbers_for_zodiac(zodiac, year)
+        score = adjusted[zodiac]
+        label = "主攻生肖" if group_index < 3 else "次选生肖"
+        representative = members[0]
+        picks.append((representative, group_index + 1, score, f"{label}:{zodiac} 加减频次={frequencies[zodiac]} 降权后={score:.2f}"))
+        for number in members:
+            number_scores[number] = score + (50 - number) * 0.000001
+
+    candidates = sorted((number for number in ALL_NUMBERS if number_scores[number] > -1000), key=lambda number: (-number_scores[number], number))
+    special_number = next((number for number in candidates if number not in {pick[0] for pick in picks}), candidates[0])
+    return picks, special_number, number_scores[special_number], number_scores
 
 
 def _default_mined_config() -> Dict[str, float]:
@@ -1054,7 +1225,15 @@ def generate_strategy(
     draws: List[List[int]],
     strategy: str,
     mined_config: Optional[Dict[str, float]] = None,
+    target_issue_no: str = "",
+    recent_specials: Sequence[int] = (),
 ) -> Tuple[List[Tuple[int, int, float, str]], int, float, Dict[int, float]]:
+    if strategy == "xinao_add_sub_zodiac_v1":
+        return _add_sub_zodiac_strategy(
+            draws,
+            recent_specials,
+            _year_from_issue(target_issue_no),
+        )
     if strategy == "hot_v1":
         return _apply_weight_config(draws, {"window": 80.0, "w_freq": 0.8, "w_omit": 0.0, "w_mom": 0.2}, "热号策略")
     if strategy == "cold_rebound_v1":
@@ -1077,8 +1256,16 @@ def generate_predictions(conn: sqlite3.Connection, issue_no: Optional[str] = Non
     row = conn.execute("SELECT issue_no FROM draws ORDER BY draw_date DESC, issue_no DESC LIMIT 1").fetchone()
     if not row:
         raise RuntimeError("No draws found. Run sync/bootstrap first.")
-    target_issue = issue_no or next_issue(row["issue_no"])
+    target_issue = normalize_issue_no(issue_no) if issue_no else next_issue(row["issue_no"])
+    if not target_issue:
+        raise RuntimeError("期号必须为 7 位纯数字，例如 2026364")
     draws = load_recent_draws(conn, 200)
+    recent_specials = [
+        int(item["special_number"])
+        for item in conn.execute(
+            "SELECT special_number FROM draws ORDER BY draw_date DESC, issue_no DESC LIMIT 200"
+        ).fetchall()
+    ]
     if len(draws) < 20:
         raise RuntimeError("Need at least 20 draws to generate predictions.")
     mined_cfg = ensure_mined_pattern_config(conn, force=False)
@@ -1114,7 +1301,13 @@ def generate_predictions(conn: sqlite3.Connection, issue_no: Optional[str] = Non
             )
             run_id = cur.lastrowid
 
-        picks, special_number, special_score, score_map = generate_strategy(draws, strategy, mined_config=mined_cfg)
+        picks, special_number, special_score, score_map = generate_strategy(
+            draws,
+            strategy,
+            mined_config=mined_cfg,
+            target_issue_no=target_issue,
+            recent_specials=recent_specials,
+        )
         main_numbers = [n for n, _, _, _ in picks]
         conn.executemany(
             """
@@ -1189,6 +1382,7 @@ def run_historical_backtest(
             continue
 
         history_desc = [json.loads(draws[j]["numbers_json"]) for j in range(i - 1, -1, -1)]
+        history_specials = [int(draws[j]["special_number"]) for j in range(i - 1, -1, -1)]
         winning_main = set(json.loads(target["numbers_json"]))
         winning_special = int(target["special_number"])
 
@@ -1204,6 +1398,8 @@ def run_historical_backtest(
                 history_desc,
                 strategy,
                 mined_config=mined_cfg,
+                target_issue_no=issue_no,
+                recent_specials=history_specials,
             )
             picked_main = [n for n, _, _, _ in main_picks]
             pools = _build_candidate_pools(score_map, picked_main)
@@ -1215,7 +1411,11 @@ def run_historical_backtest(
             hit_rate_10 = round(hit_count_10 / 6.0, 4)
             hit_rate_14 = round(hit_count_14 / 6.0, 4)
             hit_rate_20 = round(hit_count_20 / 6.0, 4)
-            special_hit = 1 if special_number == winning_special else 0
+            if strategy == "xinao_add_sub_zodiac_v1":
+                selected_zodiacs = {_zodiac_for_number(number, _year_from_issue(issue_no)) for number in picked_main}
+                special_hit = int(_zodiac_for_number(winning_special, _year_from_issue(issue_no)) in selected_zodiacs)
+            else:
+                special_hit = 1 if special_number == winning_special else 0
 
             now = utc_now()
             row = conn.execute(
@@ -1316,7 +1516,7 @@ def review_issue(conn: sqlite3.Connection, issue_no: str) -> int:
     winning = set(json.loads(draw["numbers_json"]))
     winning_special = int(draw["special_number"])
     runs = conn.execute(
-        "SELECT id FROM prediction_runs WHERE issue_no = ? AND status = 'PENDING'",
+        "SELECT id, strategy FROM prediction_runs WHERE issue_no = ? AND status = 'PENDING'",
         (issue_no,),
     ).fetchall()
     count = 0
@@ -1339,7 +1539,11 @@ def review_issue(conn: sqlite3.Connection, issue_no: str) -> int:
         hit_rate_10 = round(hit_count_10 / 6.0, 4)
         hit_rate_14 = round(hit_count_14 / 6.0, 4)
         hit_rate_20 = round(hit_count_20 / 6.0, 4)
-        special_hit = 1 if (special_picked and special_picked[0] == winning_special) else 0
+        if run["strategy"] == "xinao_add_sub_zodiac_v1":
+            selected_zodiacs = {_zodiac_for_number(number, _year_from_issue(issue_no)) for number in main_picked}
+            special_hit = int(_zodiac_for_number(winning_special, _year_from_issue(issue_no)) in selected_zodiacs)
+        else:
+            special_hit = 1 if (special_picked and special_picked[0] == winning_special) else 0
         conn.execute(
             """
             UPDATE prediction_runs
@@ -1467,15 +1671,38 @@ def get_picks_for_run(conn: sqlite3.Connection, run_id: int) -> Tuple[List[int],
     return mains, (specials[0] if specials else None)
 
 
+def get_zodiac_recommendation_for_run(conn: sqlite3.Connection, run_id: int) -> Tuple[List[str], List[str]]:
+    rows = conn.execute(
+        "SELECT reason FROM prediction_picks WHERE run_id = ? AND pick_type = 'MAIN' ORDER BY rank ASC",
+        (run_id,),
+    ).fetchall()
+    primary: List[str] = []
+    secondary: List[str] = []
+    for row in rows:
+        match = re.search(r"(主攻生肖|次选生肖)[:：]([鼠牛虎兔龙蛇马羊猴鸡狗猪])", str(row["reason"]))
+        if not match:
+            continue
+        target = primary if match.group(1) == "主攻生肖" else secondary
+        if match.group(2) not in target:
+            target.append(match.group(2))
+    return primary, secondary
+
+
 def backfill_missing_special_picks(conn: sqlite3.Connection) -> int:
     draws = load_recent_draws(conn, 200)
+    recent_specials = [
+        int(item["special_number"])
+        for item in conn.execute(
+            "SELECT special_number FROM draws ORDER BY draw_date DESC, issue_no DESC LIMIT 200"
+        ).fetchall()
+    ]
     if len(draws) < 20:
         return 0
     mined_cfg = ensure_mined_pattern_config(conn, force=False)
 
     runs = conn.execute(
         """
-        SELECT id, strategy
+        SELECT id, strategy, issue_no
         FROM prediction_runs
         WHERE status='PENDING'
         """
@@ -1497,7 +1724,13 @@ def backfill_missing_special_picks(conn: sqlite3.Connection) -> int:
         main_set = {int(r["number"]) for r in mains}
         strategy_name = str(run["strategy"])
         cfg = mined_cfg if strategy_name == "pattern_mined_v1" else None
-        _, special_number, special_score, _ = generate_strategy(draws, strategy_name, mined_config=cfg)
+        _, special_number, special_score, _ = generate_strategy(
+            draws,
+            strategy_name,
+            mined_config=cfg,
+            target_issue_no=str(run["issue_no"]),
+            recent_specials=recent_specials,
+        )
 
         if special_number in main_set:
             for n in ALL_NUMBERS:
@@ -1534,12 +1767,15 @@ def print_recommendation_sheet(conn: sqlite3.Connection, limit: int = 8) -> None
         pool14 = [int(n) for n in (get_pool_numbers_for_run(conn, int(r["id"]), 14) or pool6)]
         pool20 = [int(n) for n in (get_pool_numbers_for_run(conn, int(r["id"]), 20) or pool6)]
         strategy_name = STRATEGY_LABELS.get(r["strategy"], r["strategy"])
+        primary, secondary = get_zodiac_recommendation_for_run(conn, int(r["id"]))
         special_text = _fmt_num(special) if special is not None else "--"
         p6 = " ".join(_fmt_num(n) for n in pool6)
         p10 = " ".join(_fmt_num(n) for n in pool10)
         p14 = " ".join(_fmt_num(n) for n in pool14)
         p20 = " ".join(_fmt_num(n) for n in pool20)
         print(f"  [{r['issue_no']}] {strategy_name}")
+        if primary or secondary:
+            print(f"    主攻三肖: {'、'.join(primary)} | 次选三肖: {'、'.join(secondary)} | 六肖: {'、'.join(primary + secondary)}")
         print(f"    6号池 : {p6} | 特别号: {special_text}")
         print(f"    10号池: {p10} | 特别号: {special_text}")
         print(f"    14号池: {p14} | 特别号: {special_text}")
@@ -1574,33 +1810,18 @@ def cmd_bootstrap(args: argparse.Namespace) -> None:
     conn = connect_db(args.db)
     try:
         init_db(conn)
-        configured_urls = parse_url_list(args.third_party_url or [])
-        third_party_urls = configured_urls if configured_urls else THIRD_PARTY_URLS_DEFAULT
-        if args.source == "official":
-            records = fetch_official_records(args.official_url)
-            total, inserted, updated = sync_from_records(conn, records, source="official_api")
-        elif args.source == "third_party":
-            if not third_party_urls:
-                raise RuntimeError("Missing --third-party-url")
-            records = fetch_records_from_url(
-                third_party_urls[0],
-                "third-party source",
-                third_party_max_pages=args.third_party_max_pages,
-            )
-            total, inserted, updated = sync_from_records(conn, records, source="third_party_api_1")
-        elif args.source == "auto":
+        if args.source in ("xinao", "auto"):
             try:
-                records, source_label, used_url = fetch_online_records_with_multi_fallback(
-                    args.official_url,
-                    third_party_urls,
-                    third_party_max_pages=args.third_party_max_pages,
-                )
-                total, inserted, updated = sync_from_records(conn, records, source=source_label)
-                print(f"Bootstrap source: {used_url}")
-            except Exception:
-                total, inserted, updated = sync_from_csv(conn, args.csv, source="bootstrap_csv")
+                records = fetch_xinao_records()
+            except Exception as error:
+                if not Path(args.csv).is_file():
+                    raise error
+                print(f"新澳在线源不可用，改用指定CSV：{error}")
+                total, inserted, updated = sync_from_csv(conn, args.csv, source="xinao_history_csv")
+            else:
+                total, inserted, updated = sync_from_records(conn, records, source="xinao_api_csv")
         else:
-            total, inserted, updated = sync_from_csv(conn, args.csv, source="bootstrap_csv")
+            total, inserted, updated = sync_from_csv(conn, args.csv, source="xinao_history_csv")
         issue = generate_predictions(conn)
         print(f"Bootstrap done. total={total}, inserted={inserted}, updated={updated}, next_prediction={issue}")
     finally:
@@ -1611,58 +1832,28 @@ def cmd_sync(args: argparse.Namespace) -> None:
     conn = connect_db(args.db)
     try:
         init_db(conn)
-        configured_urls = parse_url_list(args.third_party_url or [])
-        third_party_urls = configured_urls if configured_urls else THIRD_PARTY_URLS_DEFAULT
         used_source_url = ""
-        if args.source == "official":
-            records = fetch_records_from_url(
-                args.official_url,
-                "official source",
-                third_party_max_pages=args.third_party_max_pages,
-            )
-            if args.require_continuity:
-                missing = missing_issues_since_latest(conn, records)
-                if missing:
-                    raise RuntimeError(
-                        f"Continuity check failed. Missing {len(missing)} issues, sample={','.join(missing[:10])}"
-                    )
-            total, inserted, updated = sync_from_records(conn, records, source="official_api")
-            used_source_url = args.official_url
-        elif args.source == "third_party":
-            if not third_party_urls:
-                raise RuntimeError("Missing --third-party-url")
-            records = fetch_records_from_url(
-                third_party_urls[0],
-                "third-party source",
-                third_party_max_pages=args.third_party_max_pages,
-            )
-            if args.require_continuity:
-                missing = missing_issues_since_latest(conn, records)
-                if missing:
-                    raise RuntimeError(
-                        f"Continuity check failed. Missing {len(missing)} issues, sample={','.join(missing[:10])}"
-                    )
-            total, inserted, updated = sync_from_records(conn, records, source="third_party_api_1")
-            used_source_url = third_party_urls[0]
-        elif args.source == "auto":
-            if has_any_draw(conn):
-                records, source_label, used_url = fetch_online_records_with_multi_fallback(
-                    args.official_url,
-                    third_party_urls,
-                    third_party_max_pages=args.third_party_max_pages,
-                )
-                if args.require_continuity:
-                    missing = missing_issues_since_latest(conn, records)
-                    if missing:
-                        raise RuntimeError(
-                            f"Continuity check failed. Missing {len(missing)} issues, sample={','.join(missing[:10])}"
-                        )
-                total, inserted, updated = sync_from_records(conn, records, source=source_label)
-                used_source_url = used_url
+        if args.source in ("xinao", "auto"):
+            try:
+                records = fetch_xinao_records()
+            except Exception as error:
+                if not Path(args.csv).is_file():
+                    raise error
+                print(f"新澳在线源不可用，改用指定CSV：{error}")
+                records = parse_draw_csv(args.csv)
+                source_label = "xinao_history_csv"
             else:
-                total, inserted, updated = sync_from_csv(conn, args.csv)
+                source_label = "xinao_api_csv"
+                used_source_url = "GitHub CSV / 公开API"
+            if args.require_continuity:
+                missing = missing_issues_since_latest(conn, records)
+                if missing:
+                    raise RuntimeError(
+                        f"Continuity check failed. Missing {len(missing)} issues, sample={','.join(missing[:10])}"
+                    )
+            total, inserted, updated = sync_from_records(conn, records, source=source_label)
         else:
-            total, inserted, updated = sync_from_csv(conn, args.csv)
+            total, inserted, updated = sync_from_csv(conn, args.csv, source="xinao_history_csv")
         mined_cfg = ensure_mined_pattern_config(conn, force=args.remine)
         reviewed = review_latest(conn)
         bt_issues, bt_runs = 0, 0
@@ -1743,31 +1934,13 @@ def cmd_mine(args: argparse.Namespace) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="Local Mark Six predictor (Python + SQLite)")
+    p = argparse.ArgumentParser(description="新澳门六合彩预测引擎（Python + SQLite）")
     p.add_argument("--db", default=DB_PATH_DEFAULT, help=f"SQLite db path (default: {DB_PATH_DEFAULT})")
     p.add_argument("--update", action="store_true", help="Quick sync (same as sync)")
     p.add_argument("--updata", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--update-csv", default=CSV_PATH_DEFAULT, help=f"CSV path used with --update/--updata (default: {CSV_PATH_DEFAULT})")
-    p.add_argument(
-        "--source",
-        choices=["official", "third_party", "csv", "auto"],
-        default="auto",
-        help="Data source mode: auto=CSV only for first init, then online (official->third_party)",
-    )
+    p.add_argument("--source", choices=["xinao", "csv", "auto"], default="auto", help="Data source: 新澳API, full CSV, or auto")
     p.add_argument("--remine", action="store_true", help="Re-mine pattern config before sync/backtest")
-    p.add_argument("--official-url", default=OFFICIAL_URL_DEFAULT, help="Official result JSON URL")
-    p.add_argument(
-        "--third-party-url",
-        action="append",
-        default=[],
-        help="Third-party API URL (JSON/CSV). Can be repeated or comma-separated. If omitted, built-in defaults are used.",
-    )
-    p.add_argument(
-        "--third-party-max-pages",
-        type=int,
-        default=THIRD_PARTY_MAX_PAGES_DEFAULT,
-        help="Max pages for HTML-style third-party sources (e.g. Lottolyzer).",
-    )
     p.add_argument("--require-continuity", action="store_true", default=True, help="Fail update when issue sequence has gaps")
     p.add_argument("--no-require-continuity", dest="require_continuity", action="store_false", help="Allow gaps")
     sub = p.add_subparsers(dest="command", required=False)
@@ -1776,22 +1949,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_boot.add_argument("--csv", default=CSV_PATH_DEFAULT, help=f"CSV path (default: {CSV_PATH_DEFAULT})")
     p_boot.add_argument(
         "--source",
-        choices=["official", "third_party", "csv", "auto"],
+        choices=["xinao", "csv", "auto"],
         default="csv",
         help="Data source mode",
-    )
-    p_boot.add_argument("--official-url", default=OFFICIAL_URL_DEFAULT, help="Official result JSON URL")
-    p_boot.add_argument(
-        "--third-party-url",
-        action="append",
-        default=[],
-        help="Third-party API URL (JSON/CSV). Can be repeated or comma-separated. If omitted, built-in defaults are used.",
-    )
-    p_boot.add_argument(
-        "--third-party-max-pages",
-        type=int,
-        default=THIRD_PARTY_MAX_PAGES_DEFAULT,
-        help="Max pages for HTML-style third-party sources (e.g. Lottolyzer).",
     )
     p_boot.set_defaults(func=cmd_bootstrap)
 
@@ -1799,22 +1959,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_sync.add_argument("--csv", default=CSV_PATH_DEFAULT, help=f"CSV path (default: {CSV_PATH_DEFAULT})")
     p_sync.add_argument(
         "--source",
-        choices=["official", "third_party", "csv", "auto"],
+        choices=["xinao", "csv", "auto"],
         default="auto",
         help="Data source mode",
-    )
-    p_sync.add_argument("--official-url", default=OFFICIAL_URL_DEFAULT, help="Official result JSON URL")
-    p_sync.add_argument(
-        "--third-party-url",
-        action="append",
-        default=[],
-        help="Third-party API URL (JSON/CSV). Can be repeated or comma-separated. If omitted, built-in defaults are used.",
-    )
-    p_sync.add_argument(
-        "--third-party-max-pages",
-        type=int,
-        default=THIRD_PARTY_MAX_PAGES_DEFAULT,
-        help="Max pages for HTML-style third-party sources (e.g. Lottolyzer).",
     )
     p_sync.add_argument("--require-continuity", action="store_true", default=True, help="Fail update when issue sequence has gaps")
     p_sync.add_argument("--no-require-continuity", dest="require_continuity", action="store_false", help="Allow gaps")
@@ -1822,11 +1969,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_sync.set_defaults(func=cmd_sync)
 
     p_predict = sub.add_parser("predict", help="Generate predictions for next or specified issue")
-    p_predict.add_argument("--issue", help="Target issue, e.g. 26/023")
+    p_predict.add_argument("--issue", help="Target issue, e.g. 2026364")
     p_predict.set_defaults(func=cmd_predict)
 
     p_review = sub.add_parser("review", help="Review pending runs for latest or specified issue")
-    p_review.add_argument("--issue", help="Issue to review, e.g. 26/022")
+    p_review.add_argument("--issue", help="Issue to review, e.g. 2026364")
     p_review.set_defaults(func=cmd_review)
 
     p_show = sub.add_parser("show", help="Show local dashboard summary")

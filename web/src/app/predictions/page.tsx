@@ -20,8 +20,23 @@ function formatDateTime(date: Date): string {
   return date.toISOString().replace("T", " ").slice(0, 16);
 }
 
+function formatZodiacSummary(text: string | null): string | null {
+  if (!text) {
+    return null;
+  }
+  try {
+    const recommendation = JSON.parse(text) as { primary?: string[]; secondary?: string[] };
+    const primary = recommendation.primary ?? [];
+    const secondary = recommendation.secondary ?? [];
+    return `主攻 ${primary.join("、")} ｜ 次选 ${secondary.join("、")} ｜ 六肖 ${[...primary, ...secondary].join("、")}`;
+  } catch {
+    return null;
+  }
+}
+
 export default async function PredictionsPage() {
   const predictionHistory = await prisma.predictionRun.findMany({
+    where: { issueNo: { startsWith: "20" } },
     include: {
       picks: {
         orderBy: { rank: "asc" },
@@ -66,6 +81,11 @@ export default async function PredictionsPage() {
                 <td>{strategyMeta[run.strategy as keyof typeof strategyMeta]?.name ?? run.strategy}</td>
                 <td>{run.status === "REVIEWED" ? "已复盘" : "待开奖"}</td>
                 <td>
+                  {formatZodiacSummary(run.summaryJson) ? (
+                    <p className="kv zodiac-summary-line">
+                      {formatZodiacSummary(run.summaryJson)}
+                    </p>
+                  ) : null}
                   <div className="history-balls">
                     {run.picks.map((pick) => (
                       <span key={pick.id} className={`history-ball ${waveClassName(pick.number)}`} title={pick.reason}>

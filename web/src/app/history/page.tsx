@@ -66,16 +66,19 @@ export default async function HistoryPage({
   const sortMode = parseSort(Array.isArray(sortParam) ? sortParam[0] : sortParam);
 
   const [totalDraws, oldestDraw, newestDraw, allSpecials] = await Promise.all([
-    prisma.draw.count(),
+    prisma.draw.count({ where: { source: { startsWith: "xinao_" } } }),
     prisma.draw.findFirst({
+      where: { source: { startsWith: "xinao_" } },
       orderBy: { drawDate: "asc" },
       select: { issueNo: true, drawDate: true },
     }),
     prisma.draw.findFirst({
+      where: { source: { startsWith: "xinao_" } },
       orderBy: { drawDate: "desc" },
       select: { issueNo: true, drawDate: true },
     }),
     prisma.draw.findMany({
+      where: { source: { startsWith: "xinao_" } },
       select: { specialNumber: true },
     }),
   ]);
@@ -83,6 +86,7 @@ export default async function HistoryPage({
   const totalPages = Math.max(1, Math.ceil(totalDraws / PAGE_SIZE));
   const safePage = Math.min(currentPage, totalPages);
   const latestDraws = await prisma.draw.findMany({
+    where: { source: { startsWith: "xinao_" } },
     orderBy: { drawDate: "desc" },
     skip: (safePage - 1) * PAGE_SIZE,
     take: PAGE_SIZE,

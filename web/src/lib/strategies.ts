@@ -222,7 +222,98 @@ function pickTopCandidates(
     }));
 }
 
+function addSubZodiacResult(draws: Draw[], year: number): StrategyResult {
+  const latestMain = draws[0] ? decodeDrawNumbers(draws[0]) : [];
+  if (latestMain.length !== 6) {
+    throw new Error("加减频率策略需要最新一期的六个正码");
+  }
+
+  const frequencies = new Map<string, number>(ZODIAC_SEQUENCE.map((zodiac) => [zodiac, 0]));
+  for (let left = 0; left < latestMain.length; left += 1) {
+    for (let right = left + 1; right < latestMain.length; right += 1) {
+      const sum = latestMain[left] + latestMain[right];
+      const wrappedSum = sum > 50 ? sum - 50 : sum;
+      const rawDifference = latestMain[left] - latestMain[right];
+      const difference = rawDifference < 0 ? rawDifference + 50 : rawDifference;
+      for (const result of [wrappedSum, difference]) {
+        if (result > 0) {
+          const zodiac = getZodiacForNumber(result, year);
+          frequencies.set(zodiac, (frequencies.get(zodiac) ?? 0) + 1);
+        }
+      }
+    }
+  }
+
+  const recentMainCounts = new Map<string, number>(ZODIAC_SEQUENCE.map((zodiac) => [zodiac, 0]));
+  for (const draw of draws.slice(0, 10)) {
+    for (const number of decodeDrawNumbers(draw)) {
+      const zodiac = getZodiacForNumber(number, year);
+      recentMainCounts.set(zodiac, (recentMainCounts.get(zodiac) ?? 0) + 1);
+    }
+  }
+  const justOpenedZodiac = draws[0] ? getZodiacForNumber(draws[0].specialNumber, year) : null;
+  const adjusted = ZODIAC_SEQUENCE.map((zodiac) => {
+    const frequency = frequencies.get(zodiac) ?? 0;
+    const hotMainCount = recentMainCounts.get(zodiac) ?? 0;
+    const justOpenedPenalty = zodiac === justOpenedZodiac ? 1 : 0;
+    const overheatPenalty = Math.max(0, hotMainCount - 5) * 0.15;
+    return { zodiac, frequency, score: frequency - justOpenedPenalty - overheatPenalty };
+  });
+  const byScore = (a: (typeof adjusted)[number], b: (typeof adjusted)[number]) =>
+    b.score - a.score ||
+    b.frequency - a.frequency ||
+    ZODIAC_SEQUENCE.indexOf(a.zodiac) - ZODIAC_SEQUENCE.indexOf(b.zodiac);
+  const byFrequency = [...adjusted].sort((a, b) => b.frequency - a.frequency || byScore(a, b));
+  const highestFrequency = byFrequency[0]?.frequency ?? 0;
+  const highest = byFrequency.find((item) => item.frequency === highestFrequency);
+  const selected = highest ? [highest] : [];
+  const addBand = (band: (typeof adjusted)[number][], limit: number) => {
+    let added = 0;
+    for (const item of [...band].sort(byScore)) {
+      if (selected.length === 6 || added === limit) {
+        break;
+      }
+      if (item.frequency === highestFrequency) {
+        continue;
+      }
+      if (!selected.some((picked) => picked.zodiac === item.zodiac)) {
+        selected.push(item);
+        added += 1;
+      }
+    }
+  };
+  addBand(byFrequency.slice(1, 6), 2);
+  addBand(byFrequency.slice(5, 11), 3);
+  addBand(adjusted, 6);
+
+  const selectedSix = selected.slice(0, 6);
+  const primary = selectedSix.slice(0, 3).map((item) => item.zodiac);
+  const secondary = selectedSix.slice(3, 6).map((item) => item.zodiac);
+  const picks = selectedSix.flatMap((item, groupIndex) =>
+    getNumbersForZodiac(item.zodiac, year).map((number) => ({
+      number,
+      rank: groupIndex * 50 + number,
+      score: item.score,
+      reason: `${groupIndex < 3 ? "主攻" : "次选"}生肖 ${item.zodiac}；加减频次 ${item.frequency}；降权后 ${item.score.toFixed(2)}`,
+    })),
+  );
+
+  return {
+    strategy: "xinao_add_sub_zodiac_v1",
+    strategyVersion: "xinao_add_sub_zodiac_v1",
+    zodiacRecommendation: { primary, secondary },
+    picks: picks
+      .sort((a, b) => a.rank - b.rank || a.number - b.number)
+      .map((pick, index) => ({ ...pick, rank: index + 1 })),
+  };
+}
+
 export const strategyMeta: Record<StrategyId, { name: string; description: string; limit: number }> = {
+  xinao_add_sub_zodiac_v1: {
+    name: "加减频率生肖主策略",
+    description: "根据最新一期六个正码两两加减的生肖频率，并对刚开特码生肖和过热平码生肖降权",
+    limit: 30,
+  },
   zodiac_special_v1: {
     name: "生肖号码方案",
     description: "按生肖热度、遗漏和转移节奏筛选下一期特别号生肖池",
@@ -262,6 +353,10 @@ export function generateStrategyResult(strategy: StrategyId, recentDraws: Draw[]
   const zodiacHot = zodiacFrequencyMap(longWindow, targetYear);
   const zodiacCold = zodiacOmissionMap(longWindow, targetYear);
   const zodiacTransition = zodiacTransitionMap(mediumWindow, targetYear);
+
+  if (strategy === "xinao_add_sub_zodiac_v1") {
+    return addSubZodiacResult(recentDraws, targetYear);
+  }
 
   const hotScores = createNumberMap();
   const coldScores = createNumberMap();
@@ -399,5 +494,5 @@ export function generateStrategyResult(strategy: StrategyId, recentDraws: Draw[]
 }
 
 export function allStrategies(): StrategyId[] {
-  return ["zodiac_special_v1", "hot_special_v1", "cold_special_v1", "knowledge_mix_v1"];
+  return ["xinao_add_sub_zodiac_v1", "zodiac_special_v1", "hot_special_v1", "cold_special_v1", "knowledge_mix_v1"];
 }

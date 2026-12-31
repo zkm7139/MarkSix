@@ -13,6 +13,24 @@ function parseJsonArray(text: string): number[] {
   }
 }
 
+function parseZodiacSummary(text: string | null): { primary: string[]; secondary: string[] } | null {
+  if (!text) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(text) as { primary?: unknown; secondary?: unknown };
+    if (Array.isArray(parsed.primary) && Array.isArray(parsed.secondary)) {
+      return {
+        primary: parsed.primary.filter((value): value is string => typeof value === "string"),
+        secondary: parsed.secondary.filter((value): value is string => typeof value === "string"),
+      };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 function waveClassName(number: number): string {
   const wave = getWaveColor(number);
   if (wave === "红波") {
@@ -25,12 +43,15 @@ function waveClassName(number: number): string {
 }
 
 export default async function HomePage() {
-  const latestDraw = await prisma.draw.findFirst({
+  const recentDraws = await prisma.draw.findMany({
+    where: { source: { startsWith: "xinao_" } },
     orderBy: { drawDate: "desc" },
+    take: 8,
   });
+  const latestDraw = recentDraws[0] ?? null;
 
   const latestPendingIssue = await prisma.predictionRun.findFirst({
-    where: { status: "PENDING" },
+    where: { status: "PENDING", issueNo: { startsWith: "20" } },
     orderBy: [{ issueNo: "desc" }, { createdAt: "desc" }],
     select: { issueNo: true },
   });
@@ -52,9 +73,13 @@ export default async function HomePage() {
     <section className="stack">
       <div className="hero">
         <div className="hero-copy">
-          <p className="eyebrow">Vercel Special Number Predictor</p>
-          <h2>香港六合彩特别号码预测</h2>
+          <p className="eyebrow">新澳门六合彩 · 生肖预测</p>
+          <h2>新澳门六合彩预测看板</h2>
           <div className="scheme-list">
+            <p className="scheme-item">
+              <strong>加减频率生肖主策略：</strong>
+              取最新一期六个正码两两加减并统计生肖频次；刚开特码生肖和近期过热的平码生肖降权，分为主攻三肖、次选三肖。
+            </p>
             <p className="scheme-item">
               <strong>生肖号码方案：</strong>
               依据生肖热度、遗漏周期和历史转移节奏，筛选下期更可能出现的生肖特别号池。
@@ -94,12 +119,63 @@ export default async function HomePage() {
         )}
       </div>
 
+      <div className="card">
+        <div className="card-head">
+          <div>
+            <h3>近期开奖记录</h3>
+            <p className="kv">数据每日自动同步；完整开奖记录可查看历史数据页。</p>
+          </div>
+          <a className="badge" href="/history">查看全部历史 →</a>
+        </div>
+        {recentDraws.length > 0 ? (
+          <div className="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>期号</th>
+                  <th>开奖日期</th>
+                  <th>平码</th>
+                  <th>特码 / 生肖</th>
+                </tr>
+              </thead>
+              <tbody>
+                {recentDraws.map((draw) => {
+                  const year = inferYearFromIssue(draw.issueNo, draw.drawDate.getUTCFullYear());
+                  return (
+                    <tr key={draw.id}>
+                      <td>{draw.issueNo}</td>
+                      <td>{draw.drawDate.toISOString().slice(0, 10)}</td>
+                      <td>
+                        <div className="history-balls">
+                          {parseJsonArray(draw.numbersJson).map((number) => (
+                            <span key={number} className={`history-ball ${waveClassName(number)}`}>
+                              {formatNumber(number)}
+                            </span>
+                          ))}
+                        </div>
+                      </td>
+                      <td>
+                        <span className={`history-ball history-special ${waveClassName(draw.specialNumber)}`}>
+                          {describeSpecialNumber(draw.specialNumber, year)}
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <p className="kv">尚无开奖记录。部署后请执行一次首次数据同步。</p>
+        )}
+      </div>
+
       {latestPendingIssue ? (
         <div className="section-head">
           <div>
             <h3 className="issue-title">下期预测：{latestPendingIssue.issueNo}</h3>
           </div>
-          <p className="kv section-copy">4 套特别号码方案均限制在 30 个候选以内，可直接用于复盘。</p>
+          <p className="kv section-copy">加减频率生肖为默认主策略，其他号码策略继续保留并可复盘。</p>
         </div>
       ) : null}
 
@@ -148,6 +224,13 @@ export default async function HomePage() {
             </div>
             <p className="kv">{strategyMeta[run.strategy as keyof typeof strategyMeta]?.description}</p>
             <p className="kv">目标期号: {run.issueNo}</p>
+            {parseZodiacSummary(run.summaryJson) ? (
+              <div className="zodiac-summary">
+                <p><strong>主攻三肖：</strong>{parseZodiacSummary(run.summaryJson)?.primary.join("、")}</p>
+                <p><strong>次选三肖：</strong>{parseZodiacSummary(run.summaryJson)?.secondary.join("、")}</p>
+                <p><strong>六肖：</strong>{[...(parseZodiacSummary(run.summaryJson)?.primary ?? []), ...(parseZodiacSummary(run.summaryJson)?.secondary ?? [])].join("、")}</p>
+              </div>
+            ) : null}
             <div className="numbers">
               {run.picks.map((pick) => (
                 <span key={pick.id} className={`ball ${waveClassName(pick.number)}`} title={pick.reason}>

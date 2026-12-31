@@ -19,6 +19,9 @@ export function decodeDrawNumbers(draw: Pick<Draw, "numbersJson">): number[] {
 }
 
 export function inferYearFromIssue(issueNo: string, fallbackYear?: number): number {
+  if (/^20\d{5}$/.test(issueNo)) {
+    return Number(issueNo.slice(0, 4));
+  }
   const match = issueNo.match(/^(\d{2})\//);
   if (!match) {
     return fallbackYear ?? new Date().getUTCFullYear();
@@ -26,6 +29,21 @@ export function inferYearFromIssue(issueNo: string, fallbackYear?: number): numb
 
   const twoDigitYear = Number(match[1]);
   return twoDigitYear >= 80 ? 1900 + twoDigitYear : 2000 + twoDigitYear;
+}
+
+export function normalizeIssueNo(input: unknown): string | null {
+  const raw = String(input ?? "").trim();
+  if (/^20\d{5}$/.test(raw)) {
+    return raw;
+  }
+  const slash = raw.match(/^(?:(\d{2})|(\d{4}))\/(\d{1,3})$/);
+  if (!slash) {
+    return null;
+  }
+  const yearText = slash[2] ?? String(
+    Number(slash[1]) >= 80 ? 1900 + Number(slash[1]) : 2000 + Number(slash[1]),
+  );
+  return `${yearText}${slash[3].padStart(3, "0")}`;
 }
 
 export function getYearZodiac(year: number): ZodiacName {

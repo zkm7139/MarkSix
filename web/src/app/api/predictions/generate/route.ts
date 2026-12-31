@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { generatePredictionsForIssue, generatePredictionsForNextIssue } from "@/lib/prediction-service";
+import { normalizeIssueNo } from "@/lib/marksix";
 import { type StrategyId } from "@/lib/types";
 
 export async function POST(request: Request) {
@@ -10,8 +11,12 @@ export async function POST(request: Request) {
     };
 
     if (body.issueNo) {
-      const createdRunIds = await generatePredictionsForIssue(body.issueNo, body.strategies);
-      return NextResponse.json({ ok: true, issueNo: body.issueNo, createdRunIds });
+      const issueNo = normalizeIssueNo(body.issueNo);
+      if (!issueNo) {
+        return NextResponse.json({ error: "期号必须为 7 位纯数字，例如 2026364" }, { status: 400 });
+      }
+      const createdRunIds = await generatePredictionsForIssue(issueNo, body.strategies);
+      return NextResponse.json({ ok: true, issueNo, createdRunIds });
     }
 
     const issueNo = await generatePredictionsForNextIssue();

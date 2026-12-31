@@ -1,99 +1,53 @@
-# 本地 Python 版（零第三方依赖）
+# 新澳门六合彩
 
-脚本：`marksix_local.py`
+新澳门六合彩历史数据、生肖预测和复盘工具，包含零第三方依赖的 Python/SQLite 本地版，以及 `web/` 下的 Next.js/Postgres 看板。
 
-## 环境
-- Python 3.10+
-- 不需要 `pip install`
+## 数据来源与许可
 
-## 快速开始
-在项目根目录执行：
+默认优先读取每日更新的开源 CSV：
+
+- GitHub：[`ashin005/chinese-lottery-open-data/data/xinao-history.csv`](https://github.com/ashin005/chinese-lottery-open-data/blob/main/data/xinao-history.csv)
+- GitHub Raw：`https://raw.githubusercontent.com/ashin005/chinese-lottery-open-data/main/data/xinao-history.csv`
+
+GitHub CSV 拉取失败时，依次尝试 `369777.cc/api/history-macau.json`、`1234kj.com/api/opencode/2033?type=all`，然后再尝试两个站点的最新一期接口。离线时也可放置 `xinao-history.csv`，或通过环境变量配置本地路径/CSV URL。
+
+数据集授权为 **CC BY 4.0**。展示或再分发时注明数据集来源 [`ashin005/chinese-lottery-open-data`](https://github.com/ashin005/chinese-lottery-open-data) 及其上游标注 **新澳AI智算 1386668.com**。本项目的统计结果仅作数据分析，不代表开奖概率或收益保证。
+
+期号统一保存为 7 位纯数字，例如 `2026364`。2026 马年生肖映射中，马对应 `01、13、25、37、49`。
+
+## Python 本地版
+
+需要 Python 3.10+，无需安装额外依赖。将 `xinao-history.csv` 放在项目根目录，或通过环境变量配置本地文件/远程 CSV：
 
 ```bash
-# 1) 首次导入 Mark_Six.csv 并生成下一期预测
-python3 marksix_local.py bootstrap --csv Mark_Six.csv
+export XINAO_HISTORY_CSV_PATH="./xinao-history.csv"
+# 可选：直接指定可下载的全量 CSV URL
+export XINAO_HISTORY_CSV_URL="https://raw.githubusercontent.com/ashin005/chinese-lottery-open-data/main/data/xinao-history.csv"
 
-# 2) 查看当前摘要（最新开奖、待复盘预测、策略统计）
-python3 marksix_local.py show
+# 从 GitHub CSV 初始化（API 回退），生成下一期策略
+python3 marksix_local.py bootstrap --source xinao
 
-# 3) 当你更新 CSV 后，增量同步 + 复盘 + 生成新预测
-python3 marksix_local.py sync --csv Mark_Six.csv
+# 在线同步新澳 API，复盘最新已开奖期并生成预测
+python3 marksix_local.py sync --source xinao
 
-# 4) 快捷更新官方数据
-python3 marksix_local.py --update
-
-# 5) 指定第三方数据源（官方失败时可切换）
-python3 marksix_local.py --update --source third_party --third-party-url "https://example.com/marksix.json"
-
-# 6) 多第三方回退（可重复传参）
-python3 marksix_local.py --update --source auto \\
-  --third-party-url "https://source-a.example/marksix.json" \\
-  --third-party-url "https://source-b.example/marksix.csv"
-
-# 7) Lottolyzer 分页抓取页数（默认 60 页）
-python3 marksix_local.py --update --source auto --third-party-max-pages 60
-```
-
-说明：预测结果为 `6+1`（6 个主号 + 1 个特别号），复盘会单独统计特别号命中率。
-`show` 命令会输出“6+1推荐单”格式，便于直接复制。
-
-## 命令说明
-```bash
-python3 marksix_local.py bootstrap --csv <文件>
-python3 marksix_local.py sync --source official
-python3 marksix_local.py sync --source third_party --third-party-url "<第三方URL>"
-python3 marksix_local.py sync --source csv --csv <文件>
-python3 marksix_local.py sync --source auto --with-backtest
-python3 marksix_local.py --updata --source auto --third-party-url "<第三方URL1>" --third-party-url "<第三方URL2>"
+# 运行历史回测，或查看预测/复盘摘要
 python3 marksix_local.py backtest --rebuild
-python3 marksix_local.py backtest --rebuild --remine --progress-every 50
-python3 marksix_local.py mine
-python3 marksix_local.py predict [--issue 26/023]
-python3 marksix_local.py review [--issue 26/022]
 python3 marksix_local.py show
+python3 marksix_local.py review --issue 2026364
 ```
 
-官方源默认地址：
-`https://bet.hkjc.com/contentserver/jcbw/cmc/last30draw.json`
+本地看板：
 
-数据源规则（默认 `--source auto`）：
-- 数据库为空时：用 `Mark_Six.csv` 做一次初始化
-- 数据库已有历史后：后续更新只走在线源（先官方，失败后自动尝试第三方）
-- 默认开启连续性检查：发现期号断档会直接失败并提示缺失期号样例（避免静默漏数据）
-- 如你确认数据源不完整但仍想继续更新，可加 `--no-require-continuity`
-
-规律挖掘引擎：
-- 新增策略：`规律挖掘 (pattern_mined_v1)`，自动从历史数据搜索窗口与权重参数
-- 新增策略：`集成投票 (ensemble_v2)`，融合热号/冷号/动量/组合/规律挖掘的排名投票
-- 可手动重挖掘：`python3 marksix_local.py mine`
-- 回测建议重建：`python3 marksix_local.py backtest --rebuild --remine`
-- 长回测建议加进度输出：`python3 marksix_local.py backtest --rebuild --remine --progress-every 50`
-- V3 覆盖池：每个策略同时输出 `6/10/14/20` 候选池并统计对应命中率
-
-第三方源格式支持：
-- JSON（常见字段：`issueNo/drawNo`、`date/drawDate`、`n1..n6`、`specialNumber`）
-- CSV（字段与 `Mark_Six.csv` 同类格式）
-
-内置第三方源（未传 `--third-party-url` 时自动使用）：
-- `https://lottolyzer.com/history/hong-kong/mark-six/page/1/per-page/50/summary-view`
-
-## 本地 Web 页面
 ```bash
 python3 web_app.py --host 127.0.0.1 --port 8080
 ```
-打开浏览器访问：
-- `http://127.0.0.1:8080/`（预测看板）
-- `http://127.0.0.1:8080/review`（复盘总览）
-- `http://127.0.0.1:8080/review?issue=26/022`（按期查看预测与准确率）
 
-首页每个策略卡片会同时显示 `6/10/14/20` 四档小型命中率对比条，无需切换参数。
+访问 `http://127.0.0.1:8080/` 查看预测，访问 `/review` 查看复盘。
 
-## 数据库
-- 默认数据库文件：`local_python/marksix_local.db`（按脚本所在目录固定）
-- 默认 CSV：`local_python/Mark_Six.csv`（按脚本所在目录固定）
-- 可通过 `--db`、`--csv` 自定义路径
+## 默认主策略
 
-例如：
-```bash
-python3 marksix_local.py --db ./data/local.db show
-```
+加减频率生肖策略取最新一期 6 个正码，两两计算和与差；和大于 50 时减 50，生肖按目标期映射统计频次。刚开出的特码生肖降 1 分；近 10 期平码出现超过 5 次的生肖，每多出现一次降 0.15 分。选择时仅保留一个最高频生肖，并从中高频及中位频率分散补足，输出 **主攻三肖、次选三肖、六肖**。原有热号、冷号、动量、综合、集成及规律挖掘策略和复盘仍保留。
+
+## Next.js 看板
+
+`web/` 提供 Next.js 本地/云端看板和 Postgres 持久化。安装、数据库初始化、CSV 导入、API 和 Vercel 部署细节见 [`web/README.md`](web/README.md)。

@@ -7,6 +7,7 @@ export type CsvDrawRecord = {
 };
 
 export type StrategyId =
+  | "xinao_add_sub_zodiac_v1"
   | "zodiac_special_v1"
   | "hot_special_v1"
   | "cold_special_v1"
@@ -15,6 +16,10 @@ export type StrategyId =
 export type StrategyResult = {
   strategy: StrategyId;
   strategyVersion: string;
+  zodiacRecommendation?: {
+    primary: string[];
+    secondary: string[];
+  };
   picks: Array<{
     number: number;
     rank: number;

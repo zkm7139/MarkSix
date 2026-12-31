@@ -71,6 +71,22 @@ img {
   z-index: 20;
 }
 
+.zodiac-summary {
+  margin: 14px 0;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: rgba(11, 93, 73, 0.06);
+}
+
+.zodiac-summary p {
+  margin: 3px 0;
+}
+
+.zodiac-summary-line {
+  min-width: 310px;
+}
+
 .topbar h1 {
   margin: 0;
   font-size: 20px;

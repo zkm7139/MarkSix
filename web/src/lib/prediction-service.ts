@@ -1,9 +1,20 @@
 import { PredictionStatus } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { normalizeIssueNo } from "@/lib/marksix";
 import { allStrategies, generateStrategyResult } from "@/lib/strategies";
 import { type StrategyId } from "@/lib/types";
 
+const XINAO_SOURCE_FILTER = { source: { startsWith: "xinao_" } };
+
 function nextIssueNo(issueNo: string): string {
+  const numeric = issueNo.match(/^(20\d{2})(\d{3})$/);
+  if (numeric) {
+    const year = Number(numeric[1]);
+    const sequence = Number(numeric[2]);
+    return sequence >= 366
+      ? `${year + 1}001`
+      : `${numeric[1]}${String(sequence + 1).padStart(3, "0")}`;
+  }
   const [year, no] = issueNo.split("/");
   const seq = Number(no);
   if (!year || Number.isNaN(seq)) {
@@ -13,7 +24,12 @@ function nextIssueNo(issueNo: string): string {
 }
 
 export async function generatePredictionsForIssue(issueNo: string, strategyIds?: StrategyId[]) {
+  const normalizedIssueNo = normalizeIssueNo(issueNo);
+  if (!normalizedIssueNo) {
+    throw new Error("期号必须为 7 位纯数字，例如 2026364");
+  }
   const draws = await prisma.draw.findMany({
+    where: XINAO_SOURCE_FILTER,
     orderBy: { drawDate: "desc" },
     take: 200,
   });
@@ -26,12 +42,12 @@ export async function generatePredictionsForIssue(issueNo: string, strategyIds?:
   const createdRuns: number[] = [];
 
   for (const strategy of strategyList) {
-    const result = generateStrategyResult(strategy, draws, issueNo);
+    const result = generateStrategyResult(strategy, draws, normalizedIssueNo);
 
     const run = await prisma.predictionRun.upsert({
       where: {
         issueNo_strategy_strategyVersion: {
-          issueNo,
+          issueNo: normalizedIssueNo,
           strategy: result.strategy,
           strategyVersion: result.strategyVersion,
         },
@@ -42,11 +58,13 @@ export async function generatePredictionsForIssue(issueNo: string, strategyIds?:
         hitCount: null,
         hitRate: null,
         reviewedAt: null,
+        summaryJson: result.zodiacRecommendation ? JSON.stringify(result.zodiacRecommendation) : null,
       },
       create: {
-        issueNo,
+        issueNo: normalizedIssueNo,
         strategy: result.strategy,
         strategyVersion: result.strategyVersion,
+        summaryJson: result.zodiacRecommendation ? JSON.stringify(result.zodiacRecommendation) : null,
       },
       select: { id: true },
     });
@@ -70,6 +88,7 @@ export async function generatePredictionsForIssue(issueNo: string, strategyIds?:
 
 export async function generatePredictionsForNextIssue() {
   const latest = await prisma.draw.findFirst({
+    where: XINAO_SOURCE_FILTER,
     orderBy: { drawDate: "desc" },
     select: { issueNo: true },
   });
@@ -84,7 +103,7 @@ export async function generatePredictionsForNextIssue() {
 }
 
 export async function reviewIssue(issueNo: string) {
-  const draw = await prisma.draw.findUnique({ where: { issueNo } });
+  const draw = await prisma.draw.findFirst({ where: { issueNo, ...XINAO_SOURCE_FILTER } });
   if (!draw) {
     return { reviewed: 0 };
   }
